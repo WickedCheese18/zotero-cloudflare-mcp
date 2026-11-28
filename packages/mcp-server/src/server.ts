@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import { flag, type Env } from "./env.js";
 import type { PipelineDeps } from "./pdf/fulltext.js";
+import * as attach from "./tools/attach.js";
 import * as fulltext from "./tools/fulltext.js";
 import * as read from "./tools/read.js";
 import * as write from "./tools/write.js";
@@ -143,6 +144,13 @@ export function createServer(env: Env): McpServer {
       write.updateItemSchema,
       { ...WRITE, idempotentHint: true },
       async (a) => json(await write.updateItem(zot, a)),
+    );
+    tool(
+      "attach_pdf_from_url",
+      "Download a PDF from an https link and attach it to an existing item. Automatically refuses, with the specific reason, files that aren't PDFs, are over the size cap, contain risky features (JavaScript, launch actions, embedded files, rich media, XFA forms) or don't match the item (DOI, or title words plus first author). Stores the file in the WebDAV bucket if configured, else Zotero Storage, and indexes its text.",
+      attach.attachPdfSchema,
+      { ...WRITE, openWorldHint: true },
+      async (a) => json(await attach.attachPdfFromUrl(pipelineDeps(env, zot), a)),
     );
   }
 

@@ -20,7 +20,7 @@ export function cleanPage(text: string): string {
     .trim();
 }
 
-function looksScanned(pages: string[]): boolean {
+export function looksScanned(pages: string[]): boolean {
   const chars = pages.reduce((n, p) => n + p.replace(/\s/g, "").length, 0);
   return chars < Math.max(1, pages.length) * MIN_CHARS_PER_PAGE;
 }

@@ -28,6 +28,7 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 | `save_item` \* | Creates an item from metadata. |
 | `create_note` \* | Adds a note to an item, or a standalone note. |
 | `update_item` \* | Adds/removes tags, adds/removes collections, edits fields. Never replaces the whole tag or collection list; refuses if the item changed in the meantime. |
+| `attach_pdf_from_url` \* | Downloads a PDF and attaches it to an existing item, after automatic safety and match checks (see [Attaching PDFs](#attaching-pdfs-from-a-link)). |
 
 \* Only when `ENABLE_WRITES` is `"true"`.
 
@@ -38,7 +39,6 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 - **PDFs over 30 MB** are skipped (change with `MAX_PDF_MB`; Workers have 128 MB of memory).
 - **Linked files** (files that live only on one computer, not synced to Zotero Storage or WebDAV) can't be read.
 - **Personal library only.** Group libraries are not supported in this version.
-- Attaching PDFs from a URL is not included in this version.
 - The background job indexes 5 PDFs per hour by default (`INDEX_PER_RUN`, up to 20) and looks at the 2,000 most recent attachments. A large backlog of older, unindexed PDFs takes a while. Any PDF is indexed immediately when Claude reads it with `get_item_fulltext`.
 
 ### Costs
@@ -63,6 +63,20 @@ When Claude asks for an item's text:
 3. Otherwise the PDF is downloaded, from the R2 WebDAV bucket if configured (Zotero stores each file there as `zotero/KEY.zip`), otherwise from Zotero Storage.
 4. Text is extracted page by page with [unpdf](https://github.com/unjs/unpdf) (PDF.js) inside the Worker. In tests on real papers this took 0.1–0.25 s per paper in the Workers runtime and keeps page boundaries, which page ranges need. Workers AI's `toMarkdown()` can be enabled as a fallback for PDFs unpdf can't open; it returns text without page boundaries and was not tested against real papers for this release.
 5. The text is **written back** to Zotero (`PUT …/fulltext`) with page breaks, so Zotero search (`qmode: everything`) and all your Zotero apps can find it. If your API key can't write, the text is kept in the server's KV cache instead. Text that Zotero desktop indexed is never overwritten.
+
+## Attaching PDFs from a link
+
+`attach_pdf_from_url` (write tools only) attaches a PDF to an item that already exists. It runs these checks automatically and **refuses with the specific reason** if any fail. Nothing is created in Zotero until every check has passed.
+
+1. **The link:** `https://` only; no local or private network addresses; 30-second download limit; the size cap (`MAX_PDF_MB`).
+2. **It's really a PDF:** checked from the file's contents, not the website's label. Login pages, paywalls and landing pages are recognised and refused ("the link returned a web page, not a PDF").
+3. **No risky features.** Refused if the PDF contains JavaScript, a *Launch* action (can start programs), embedded files, Flash or other rich media, an XFA form, a form that submits data, a data-import action, or links that open files or programs on your computer. The file is checked twice: once by scanning its internal structure (including compressed sections, and undoing tricks that disguise these names), and once by the PDF library. Normal papers don't contain any of these. *This is a filter for known-dangerous features, not an antivirus.* It cannot detect attacks on bugs in PDF reader software.
+4. **It matches the reference:** the item's DOI appears on the PDF's first two pages, or at least 80% of the title's significant words **and** the first author's surname do. Scanned PDFs without text can't be checked and are refused. A preprint whose title changed may be refused too.
+5. **Not a duplicate:** if the exact same file is already attached, nothing new is added.
+
+There is deliberately no "attach anyway" switch: if Claude could set it, a malicious web page could talk Claude into setting it. For the rare refused file you trust, attach it yourself in Zotero.
+
+The file goes to **one** place: your WebDAV bucket if `ZOTERO_FILES` is configured, otherwise Zotero Storage, which should match the file-sync setting in your Zotero apps. Its text is indexed straight away. If the upload fails partway, the server removes the empty attachment it just created, the only case where it deletes anything, so you aren't left with a broken attachment.
 
 ## Before you start
 
@@ -174,7 +188,7 @@ All in `packages\mcp-server\wrangler.jsonc` under `vars`; run `npx wrangler depl
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ENABLE_WRITES` | `"false"` | `"true"` adds `save_item`, `create_note` and `update_item`. Needs *Allow write access* on the Zotero key. |
+| `ENABLE_WRITES` | `"false"` | `"true"` adds `save_item`, `create_note`, `update_item` and `attach_pdf_from_url`. Needs *Allow write access* on the Zotero key. |
 | `ENABLE_CRON_INDEXING` | `"true"` | Hourly indexing of new PDFs. |
 | `INDEX_PER_RUN` | `"5"` | PDFs indexed per hourly run (max 20). |
 | `MAX_PDF_MB` | `"30"` | Largest PDF the server will download. |
@@ -189,7 +203,7 @@ All in `packages\mcp-server\wrangler.jsonc` under `vars`; run `npx wrangler depl
 - **No tokens in URLs.** Claude gets short-lived OAuth tokens (1 hour, refreshed automatically) bound to your server's address.
 - **Secrets** live only in Cloudflare's encrypted secret store (`wrangler secret put`). `.dev.vars` (local testing) is git-ignored. Never commit keys.
 - The server **never logs** API keys, tokens or file contents.
-- **Read-only unless you opt in**, and no delete tools at all.
+- **Read-only unless you opt in**, and no delete tools at all. (The only delete the server ever does is removing an attachment it created moments earlier when that attachment's upload fails.)
 - Your Zotero API key can do whatever its permissions allow. Use a dedicated key for this server, and revoke it at zotero.org/settings/keys if you stop using it.
 
 ## Development

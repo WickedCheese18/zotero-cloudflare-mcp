@@ -86,8 +86,18 @@ async function readZoteroIndex(zot: ZoteroClient, key: string): Promise<FullText
   }
 }
 
-async function writeBack(deps: PipelineDeps, att: ItemData, pages: string[], totalPages: number, pagesKnown: boolean) {
-  let result: FullText["writeBack"] = "not-saved";
+/**
+ * Save extracted text: to Zotero's full-text index (with page breaks) when the key can
+ * write, and to the KV cache when bound. Returns where it went.
+ */
+export async function saveExtractedText(
+  deps: Pick<PipelineDeps, "zot" | "cache">,
+  att: Pick<ItemData, "key" | "md5">,
+  pages: string[],
+  totalPages: number,
+  pagesKnown = true,
+): Promise<NonNullable<FullText["writeBack"]>> {
+  let result: NonNullable<FullText["writeBack"]> = "not-saved";
   try {
     await deps.zot.request("PUT", `/items/${att.key}/fulltext`, {
       json: { content: pages.join(PAGE_BREAK), indexedPages: totalPages || pages.length, totalPages: totalPages || pages.length },
@@ -97,9 +107,12 @@ async function writeBack(deps: PipelineDeps, att: ItemData, pages: string[], tot
     if (!(err instanceof ZoteroError) || (err.status !== 403 && err.status !== 400)) throw err;
   }
   if (deps.cache) {
-    const value: CachedText = { v: 1, md5: att.md5, totalPages, pages, pagesKnown };
+    const value: CachedText = { v: 1, md5: att.md5 ?? null, totalPages, pages, pagesKnown };
     await deps.cache.put(cacheKey(att.key), JSON.stringify(value));
     if (result === "not-saved") result = "cached-only";
+  }
+  if (result !== "not-saved") {
+    await setStatus(deps.cache, att.key, { state: result === "saved-to-zotero" ? "indexed" : "cached-only", at: new Date().toISOString() });
   }
   return result;
 }
@@ -149,10 +162,7 @@ export async function getFullText(deps: PipelineDeps, att: ItemData, opts: { pre
         await deps.cache.put(cacheKey(att.key), JSON.stringify({ v: 1, md5: att.md5, totalPages: ex.totalPages, pages: ex.pages, pagesKnown } satisfies CachedText));
         return "cached-only" as const;
       })()
-    : await writeBack(deps, att, ex.pages, ex.totalPages, pagesKnown);
-  if (wb === "saved-to-zotero" || wb === "cached-only") {
-    await setStatus(deps.cache, att.key, { state: wb === "saved-to-zotero" ? "indexed" : "cached-only", at: new Date().toISOString() });
-  }
+    : await saveExtractedText(deps, att, ex.pages, ex.totalPages, pagesKnown);
   return {
     ...base,
     pages: ex.pages,
