@@ -1,0 +1,15 @@
+// WebDAV server for Zotero file sync, backed by R2. Setup steps: see README.md in this folder.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "zotero-webdav",
+  "keep_vars": true,
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Create the bucket first: npx wrangler r2 bucket create zotero-webdav
+  "r2_buckets": [{ "binding": "bucket", "bucket_name": "zotero-webdav" }],
+  // Secrets (set BEFORE the first deploy; the server refuses all requests without them):
+  //   npx wrangler secret put USERNAME
+  //   npx wrangler secret put PASSWORD   <- long random password, 16+ characters
+  "observability": { "enabled": true }
+}

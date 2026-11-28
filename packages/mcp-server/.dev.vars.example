@@ -1,0 +1,9 @@
+# Copy to .dev.vars for local development with `npm run dev`. .dev.vars is git-ignored.
+# Never commit real values.
+ZOTERO_API_KEY=
+ZOTERO_LIBRARY_ID=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+ALLOWED_GITHUB_USERS=your-github-username
+# MCP_RESOURCE is optional; it defaults to this server's address + /mcp
+ENABLE_WRITES=false
