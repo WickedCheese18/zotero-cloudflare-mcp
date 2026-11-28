@@ -1,39 +1,26 @@
 // Cloudflare Worker config for the Zotero MCP server.
-// Step-by-step setup: see the README in the repository root.
+// Setup steps: see the README in the repository root.
+//
+// Your personal settings (ZOTERO_LIBRARY_ID, ALLOWED_GITHUB_USERS, ENABLE_WRITES, ...) are NOT
+// in this file. Set them in the Cloudflare dashboard: your Worker > Settings > Variables and Secrets.
+// "keep_vars" stops deploys (including automatic deploys from GitHub) from removing them.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Must match the Worker's name in the Cloudflare dashboard.
   "name": "zotero-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-
-  "vars": {
-    // Your numeric Zotero user ID (zotero.org/settings/keys: "Your userID for use in API calls").
-    "ZOTERO_LIBRARY_ID": "",
-    // GitHub usernames allowed to sign in, comma-separated. Empty = nobody can sign in.
-    "ALLOWED_GITHUB_USERS": "",
-    // The exact URL you add in Claude: https://<worker-name>.<your-subdomain>.workers.dev/mcp
-    "MCP_RESOURCE": "",
-    // "true" adds save_item, create_note and update_item. Default read-only.
-    "ENABLE_WRITES": "false",
-    // "true" lets the hourly job index new PDFs (needs the CACHE binding below).
-    "ENABLE_CRON_INDEXING": "true",
-    // PDFs indexed per hourly run (max 20).
-    "INDEX_PER_RUN": "5",
-    "MAX_PDF_MB": "30"
-  },
-
-  // Secrets (never put these in this file): ZOTERO_API_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
-  //   npx wrangler secret put ZOTERO_API_KEY
+  "keep_vars": true,
 
   "kv_namespaces": [
-    // Required by the OAuth sign-in. Wrangler creates it on first deploy if "id" is omitted.
+    // Required by the OAuth sign-in. Created automatically on the first deploy.
     { "binding": "OAUTH_KV" },
-    // Stores extracted PDF text and indexing status.
+    // Stores extracted PDF text and indexing status. Created automatically on the first deploy.
     { "binding": "CACHE" }
   ],
 
-  // Optional: read PDFs from the WebDAV bucket (packages/webdav). Uncomment and set the bucket name.
+  // Optional: read and store PDFs in the WebDAV bucket (packages/webdav). Uncomment to enable.
   // "r2_buckets": [{ "binding": "ZOTERO_FILES", "bucket_name": "zotero-webdav" }],
 
   // Optional: Workers AI as a fallback PDF text extractor.

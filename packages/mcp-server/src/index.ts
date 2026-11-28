@@ -31,27 +31,36 @@ function buildProvider(resource: string) {
   });
 }
 
-let provider: OAuthProvider<Env> | undefined;
-let providerError: string | undefined;
+const providers = new Map<string, OAuthProvider<Env>>();
 
-/** Built on first use so a missing MCP_RESOURCE gives a readable error instead of a crash at startup. */
-function getProvider(env: Env): OAuthProvider<Env> | undefined {
-  if (provider || providerError) return provider;
-  try {
-    provider = buildProvider((env.MCP_RESOURCE ?? "").trim());
-  } catch (err) {
-    providerError = err instanceof Error ? err.message : String(err);
+/**
+ * The OAuth "resource" is the URL clients connect to; every token is bound to it.
+ * MCP_RESOURCE overrides it; otherwise it is this request's origin + /mcp, so a fresh
+ * deploy works without editing configuration.
+ */
+export function resourceFor(env: Pick<Env, "MCP_RESOURCE">, requestUrl: string): string {
+  const configured = (env.MCP_RESOURCE ?? "").trim();
+  return configured || `${new URL(requestUrl).origin}/mcp`;
+}
+
+function getProvider(resource: string): OAuthProvider<Env> {
+  let p = providers.get(resource);
+  if (!p) {
+    p = buildProvider(resource);
+    providers.set(resource, p);
   }
-  return provider;
+  return p;
 }
 
 export default {
   fetch(request, env, ctx) {
-    const p = getProvider(env);
-    if (!p) {
+    let p: OAuthProvider<Env>;
+    try {
+      p = getProvider(resourceFor(env, request.url));
+    } catch (err) {
       return new Response(
-        `Setup needed: set MCP_RESOURCE in wrangler.jsonc to this server's URL plus /mcp ` +
-          `(for example ${new URL(request.url).origin}/mcp), then deploy again.\n\nDetails: ${providerError}`,
+        `Setup problem: MCP_RESOURCE must be this server's https address plus /mcp ` +
+          `(for example ${new URL(request.url).origin}/mcp), or left unset.\n\nDetails: ${err instanceof Error ? err.message : String(err)}`,
         { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } },
       );
     }
@@ -61,7 +70,10 @@ export default {
     ctx.waitUntil(
       Promise.all([
         runIndexing(env).catch((err) => console.error("indexing failed:", err instanceof Error ? err.message : "unknown")),
-        getProvider(env)?.purgeExpiredData(env).catch(() => {}),
+        // Purging works on the KV store as a whole; any resource value will do.
+        Promise.resolve()
+          .then(() => (providers.values().next().value ?? buildProvider("https://purge.invalid/mcp")).purgeExpiredData(env))
+          .catch(() => {}),
       ]),
     );
   },

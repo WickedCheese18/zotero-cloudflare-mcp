@@ -5,5 +5,5 @@ ZOTERO_LIBRARY_ID=
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 ALLOWED_GITHUB_USERS=your-github-username
-MCP_RESOURCE=http://localhost:8787/mcp
+# MCP_RESOURCE is optional; it defaults to this server's address + /mcp
 ENABLE_WRITES=false

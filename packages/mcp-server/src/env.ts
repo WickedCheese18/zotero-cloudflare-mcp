@@ -9,13 +9,14 @@ export interface Env {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
 
-  // --- Plain variables (wrangler.jsonc "vars") ---
+  // --- Plain variables: set in the Cloudflare dashboard (Settings > Variables and Secrets).
+  // wrangler.jsonc sets keep_vars so deploys from GitHub don't wipe them. ---
   /** Numeric Zotero user ID ("Your userID for use in API calls" on zotero.org/settings/keys). */
   ZOTERO_LIBRARY_ID: string;
   /** Comma-separated GitHub usernames allowed to sign in. Empty = nobody. */
   ALLOWED_GITHUB_USERS: string;
-  /** The exact URL MCP clients connect to, e.g. https://zotero-mcp.example.workers.dev/mcp */
-  MCP_RESOURCE: string;
+  /** Optional override for the URL MCP clients connect to. Default: this server's address + /mcp. */
+  MCP_RESOURCE?: string;
   /** "true" to register write tools. Anything else = read-only. */
   ENABLE_WRITES?: string;
   /** "true" to let the hourly cron index new PDFs. Default on when the cron trigger is configured. */
