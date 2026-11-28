@@ -10,7 +10,7 @@ export const importByDoiSchema = z.object({
     .array(z.string().min(1))
     .min(1)
     .max(20)
-    .describe('DOIs or PubMed IDs, e.g. ["10.1016/j.amjsurg.2023.07.016", "doi:10.48550/arXiv.1706.03762", "PMID: 37500311"]'),
+    .describe('DOIs or PubMed IDs, e.g. ["10.1038/nature14539", "doi:10.48550/arXiv.1706.03762", "PMID: 37500311"]'),
   collections: z.array(key).default([]).describe("Collection keys to add the new items to"),
   tags: z.array(z.string()).default([]).describe("Tags to add to the new items"),
 });

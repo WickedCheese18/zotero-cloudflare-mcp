@@ -14,13 +14,13 @@ function info(type: string): TypeInfo {
   };
 }
 
-const traylor = fixture<Csl>("csl-traylor.json");
+const journal = fixture<Csl>("csl-journal.json");
 const arxiv = fixture<Csl>("csl-arxiv.json");
 const pubmed = fixture<Csl>("csl-pubmed.json");
 
 describe("parseIdentifier", () => {
   it.each([
-    ["10.1016/j.amjsurg.2023.07.016", { kind: "doi", value: "10.1016/j.amjsurg.2023.07.016" }],
+    ["10.1038/nature14539", { kind: "doi", value: "10.1038/nature14539" }],
     ["doi:10.48550/arXiv.1706.03762", { kind: "doi", value: "10.48550/arXiv.1706.03762" }],
     ["https://doi.org/10.1000/xyz123.", { kind: "doi", value: "10.1000/xyz123" }],
     ["https://doi.org/10.1002%2F(SICI)1097", { kind: "doi", value: "10.1002/(SICI)1097" }],
@@ -37,23 +37,24 @@ describe("parseIdentifier", () => {
 
 describe("CSL -> Zotero (real records, real Zotero templates)", () => {
   it("maps a Crossref journal article", () => {
-    expect(zoteroType(traylor)).toBe("journalArticle");
-    const z = toZoteroItem(traylor, info("journalArticle"), "DOI.org (Crossref)");
+    expect(zoteroType(journal)).toBe("journalArticle");
+    const z = toZoteroItem(journal, info("journalArticle"), "DOI.org (Crossref)");
     expect(z).toMatchObject({
       itemType: "journalArticle",
-      title: "Efficacy of incisional negative pressure therapy in preventing post-sternotomy wound complications",
-      publicationTitle: "The American Journal of Surgery",
-      volume: "226",
-      issue: "6",
-      pages: "762-767",
-      date: "2023-12",
-      DOI: "10.1016/j.amjsurg.2023.07.016",
-      ISSN: "0002-9610",
+      title: "Deep learning",
+      publicationTitle: "Nature",
+      volume: "521",
+      issue: "7553",
+      pages: "436-444",
+      date: "2015-05-27",
+      DOI: "10.1038/nature14539",
+      ISSN: "0028-0836, 1476-4687",
       language: "en",
+      url: "https://www.nature.com/articles/nature14539",
       libraryCatalog: "DOI.org (Crossref)",
     });
-    expect(z.creators).toHaveLength(7);
-    expect((z.creators as unknown[])[0]).toEqual({ creatorType: "author", firstName: "L.B.", lastName: "Traylor" });
+    expect(z.creators).toHaveLength(3);
+    expect((z.creators as unknown[])[0]).toEqual({ creatorType: "author", firstName: "Yann", lastName: "LeCun" });
     // Only fields Zotero accepts for the type
     for (const k of Object.keys(z)) if (!["itemType", "creators"].includes(k)) expect(info("journalArticle").fields.has(k)).toBe(true);
   });
@@ -73,7 +74,7 @@ describe("CSL -> Zotero (real records, real Zotero templates)", () => {
   });
 
   it("puts identifiers without their own field into extra", () => {
-    const z = toZoteroItem({ ...traylor, PMID: "123" }, { fields: new Set(["title", "DOI"]), creatorTypes: new Set(["author"]) }, "x");
+    const z = toZoteroItem({ ...journal, PMID: "123" }, { fields: new Set(["title", "DOI"]), creatorTypes: new Set(["author"]) }, "x");
     expect(z.extra).toBe("PMID: 123");
   });
 
@@ -101,7 +102,7 @@ describe("import_by_doi", () => {
     const fetchImpl = (async (url: string) => {
       lookups.push(String(url));
       if (lookupStatus !== 200) return new Response("", { status: lookupStatus });
-      return Response.json(String(url).includes("ncbi") ? pubmed : traylor);
+      return Response.json(String(url).includes("ncbi") ? pubmed : journal);
     }) as unknown as typeof fetch;
     return { zot, calls, posted, lookups, fetchImpl };
   }
@@ -110,19 +111,19 @@ describe("import_by_doi", () => {
     const { zot, posted, lookups, fetchImpl } = setup();
     const res = await importByDoi(
       zot,
-      importByDoiSchema.parse({ identifiers: ["10.1016/j.amjsurg.2023.07.016", "PMID: 37500311"], tags: ["imported"], collections: ["COLL0001"] }),
+      importByDoiSchema.parse({ identifiers: ["10.1038/nature14539", "PMID: 37500311"], tags: ["imported"], collections: ["COLL0001"] }),
       { fetch: fetchImpl },
     );
     expect(res).toMatchObject({ created: 2, alreadyInLibrary: 0, problems: 0 });
-    expect(lookups[0]).toBe("https://doi.org/10.1016/j.amjsurg.2023.07.016");
+    expect(lookups[0]).toBe("https://doi.org/10.1038/nature14539");
     expect(lookups[1]).toContain("api.ncbi.nlm.nih.gov");
     expect(posted[0]).toMatchObject({ itemType: "journalArticle", tags: [{ tag: "imported" }], collections: ["COLL0001"] });
   });
 
   it("returns the existing item instead of a duplicate", async () => {
-    const existing = item("OLD00001", { title: "Efficacy…", DOI: "10.1016/J.AMJSURG.2023.07.016" });
+    const existing = item("OLD00001", { title: "Deep learning", DOI: "10.1038/NATURE14539" });
     const { zot, posted, lookups, fetchImpl } = setup([existing]);
-    const res = await importByDoi(zot, importByDoiSchema.parse({ identifiers: ["10.1016/j.amjsurg.2023.07.016"] }), { fetch: fetchImpl });
+    const res = await importByDoi(zot, importByDoiSchema.parse({ identifiers: ["10.1038/nature14539"] }), { fetch: fetchImpl });
     expect(res.results[0]).toMatchObject({ status: "already-in-library", key: "OLD00001" });
     expect(lookups).toEqual([]);
     expect(posted).toEqual([]);
@@ -144,8 +145,8 @@ describe("import_by_doi", () => {
       "POST /items": { failed: { "0": { code: 400, message: "Invalid field" } } },
     });
     void base;
-    const res = await importByDoi(zot, importByDoiSchema.parse({ identifiers: ["10.1016/j.amjsurg.2023.07.016"] }), {
-      fetch: (async () => Response.json(traylor)) as unknown as typeof fetch,
+    const res = await importByDoi(zot, importByDoiSchema.parse({ identifiers: ["10.1038/nature14539"] }), {
+      fetch: (async () => Response.json(journal)) as unknown as typeof fetch,
     });
     expect(res.results[0]).toMatchObject({ status: "failed", error: "Zotero rejected the item: Invalid field" });
   });
