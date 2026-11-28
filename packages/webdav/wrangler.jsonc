@@ -3,6 +3,9 @@
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "zotero-webdav",
   "keep_vars": true,
+  // Serve on <name>.<subdomain>.workers.dev, but don't publish an extra address per version.
+  "workers_dev": true,
+  "preview_urls": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],

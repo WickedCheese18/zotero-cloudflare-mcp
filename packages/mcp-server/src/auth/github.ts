@@ -22,13 +22,29 @@ body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding
 @media (prefers-color-scheme:dark){body{color:#eee;background:#161616}}
 .warn{border-left:4px solid #c80;padding:.25rem .75rem}
 button{font:inherit;padding:.5rem 1.1rem;margin-right:.5rem;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
 </style>`;
+
+/**
+ * After the first tap: ignore further submits, grey out the buttons and say what's happening.
+ * (A second tap used to arrive after the one-time consent handle was spent and showed an error.)
+ * Buttons are disabled only after the submission has captured which button was pressed.
+ */
+export const CONSENT_SCRIPT =
+  'var f=document.querySelector("form"),sent=false;if(f)f.addEventListener("submit",function(e){if(sent){e.preventDefault();return}sent=true;setTimeout(function(){document.querySelectorAll("button").forEach(function(b){b.disabled=true})},0);var s=document.getElementById("status");if(s)s.textContent="Working\u2026"});';
+
+/** CSP hash of CONSENT_SCRIPT (base64 SHA-256). A unit test keeps it in sync with the script. */
+export const CONSENT_SCRIPT_HASH = "sha256-tOW9uBlONubAPxCbu8NE0ijFGvl6TcNAroQYN+EKx0M=";
 
 function page(title: string, body: string, status = 200, headers = new Headers()): Response {
   headers.set("Content-Type", "text/html; charset=utf-8");
   // No form-action directive: browsers apply it to the redirect after the form is
   // submitted, which blocks Allow (redirect to GitHub) and Deny (redirect to the client).
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+  // The only script allowed is CONSENT_SCRIPT, by hash.
+  headers.set(
+    "Content-Security-Policy",
+    `default-src 'none'; script-src '${CONSENT_SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
+  );
   headers.set("X-Frame-Options", "DENY");
   headers.set("Cache-Control", "no-store");
   return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title>${STYLE}${body}`, {
@@ -49,7 +65,9 @@ ${details.redirectIsLoopback ? '<p class="warn"><strong>This sends access to an 
 <form method="post">
 <input type="hidden" name="handle" value="${escapeHtml(handle)}">
 <p><button name="decision" value="approve">Allow</button><button name="decision" value="deny">Deny</button></p>
-</form>`;
+<p id="status" role="status"></p>
+</form>
+<script>${CONSENT_SCRIPT}</script>`;
 }
 
 async function sha256base64url(input: string): Promise<string> {

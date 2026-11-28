@@ -12,6 +12,9 @@
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "keep_vars": true,
+  // Serve on <name>.<subdomain>.workers.dev, but don't publish an extra address per version.
+  "workers_dev": true,
+  "preview_urls": false,
 
   "kv_namespaces": [
     // Required by the OAuth sign-in. Created automatically on the first deploy.
