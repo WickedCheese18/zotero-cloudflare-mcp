@@ -1,0 +1,195 @@
+{
+ "indexed": {
+  "date-parts": [
+   [
+    2026,
+    11,
+    28
+   ]
+  ],
+  "date-time": "2026-11-28T16:24:16Z",
+  "timestamp": 1795883056997,
+  "version": "4.11.3"
+ },
+ "publisher": "Springer Science and Business Media LLC",
+ "issue": "7553",
+ "license": [
+  {
+   "start": {
+    "date-parts": [
+     [
+      2015,
+      5,
+      27
+     ]
+    ],
+    "date-time": "2015-05-27T00:00:00Z",
+    "timestamp": 1432684800000
+   },
+   "content-version": "tdm",
+   "delay-in-days": 0,
+   "URL": "https://www.springer.com/tdm"
+  },
+  {
+   "start": {
+    "date-parts": [
+     [
+      2015,
+      5,
+      27
+     ]
+    ],
+    "date-time": "2015-05-27T00:00:00Z",
+    "timestamp": 1432684800000
+   },
+   "content-version": "vor",
+   "delay-in-days": 0,
+   "URL": "https://www.springer.com/tdm"
+  }
+ ],
+ "content-domain": {
+  "domain": [
+   "link.springer.com"
+  ],
+  "crossmark-restriction": false
+ },
+ "published-print": {
+  "date-parts": [
+   [
+    2015,
+    5,
+    28
+   ]
+  ]
+ },
+ "DOI": "10.1038/nature14539",
+ "type": "journal-article",
+ "created": {
+  "date-parts": [
+   [
+    2015,
+    5,
+    26
+   ]
+  ],
+  "date-time": "2015-05-26T12:10:15Z",
+  "timestamp": 1432642215000
+ },
+ "page": "436-444",
+ "update-policy": "https://doi.org/10.1007/springer_crossmark_policy",
+ "source": "Crossref",
+ "is-referenced-by-count": 79940,
+ "title": "Deep learning",
+ "prefix": "10.1038",
+ "volume": "521",
+ "author": [
+  {
+   "given": "Yann",
+   "family": "LeCun",
+   "sequence": "first",
+   "affiliation": [],
+   "role": [
+    {
+     "vocabulary": "crossref",
+     "role": "author"
+    }
+   ]
+  },
+  {
+   "given": "Yoshua",
+   "family": "Bengio",
+   "sequence": "additional",
+   "affiliation": [],
+   "role": [
+    {
+     "vocabulary": "crossref",
+     "role": "author"
+    }
+   ]
+  },
+  {
+   "given": "Geoffrey",
+   "family": "Hinton",
+   "sequence": "additional",
+   "affiliation": [],
+   "role": [
+    {
+     "vocabulary": "crossref",
+     "role": "author"
+    }
+   ]
+  }
+ ],
+ "member": "297",
+ "published-online": {
+  "date-parts": [
+   [
+    2015,
+    5,
+    27
+   ]
+  ]
+ },
+ "container-title": "Nature",
+ "original-title": [],
+ "language": "en",
+ "deposited": {
+  "date-parts": [
+   [
+    2023,
+    8,
+    10
+   ]
+  ],
+  "date-time": "2023-08-10T18:12:02Z",
+  "timestamp": 1691691122000
+ },
+ "score": 1,
+ "resource": {
+  "primary": {
+   "URL": "https://www.nature.com/articles/nature14539"
+  }
+ },
+ "subtitle": [],
+ "short-title": [],
+ "issued": {
+  "date-parts": [
+   [
+    2015,
+    5,
+    27
+   ]
+  ]
+ },
+ "journal-issue": {
+  "issue": "7553",
+  "published-print": {
+   "date-parts": [
+    [
+     2015,
+     5,
+     28
+    ]
+   ]
+  }
+ },
+ "alternative-id": [
+  "BFnature14539"
+ ],
+ "URL": "http://dx.doi.org/10.1038/nature14539",
+ "ISSN": [
+  "0028-0836",
+  "1476-4687"
+ ],
+ "subject": [],
+ "container-title-short": "Nature",
+ "published": {
+  "date-parts": [
+   [
+    2015,
+    5,
+    27
+   ]
+  ]
+ }
+}

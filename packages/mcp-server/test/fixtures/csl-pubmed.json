@@ -1,0 +1,91 @@
+{
+    "source": "PubMed",
+    "accessed": {
+        "date-parts": [
+            [
+                2026,
+                11,
+                28
+            ]
+        ]
+    },
+    "id": "pmid:37500311",
+    "title": "Thoraco-dorsal artery perforator flap for totally autologous primary breast reconstruction. Assessment of feasibility with standard reporting scales",
+    "author": [
+        {
+            "family": "Virzì",
+            "given": "Dario"
+        },
+        {
+            "family": "Caruso",
+            "given": "Francesco"
+        },
+        {
+            "family": "Castiglione",
+            "given": "Gaetano"
+        },
+        {
+            "family": "Marino",
+            "given": "Mariagloria"
+        },
+        {
+            "family": "Latino",
+            "given": "Marco"
+        },
+        {
+            "family": "Cunsolo",
+            "given": "Gaetano"
+        },
+        {
+            "family": "Cinquerrui",
+            "given": "Ada"
+        },
+        {
+            "family": "Gioco",
+            "given": "Rossella"
+        },
+        {
+            "family": "Balafa",
+            "given": "Konstantina"
+        },
+        {
+            "family": "Rapisarda",
+            "given": "Martina"
+        },
+        {
+            "family": "Rocco",
+            "given": "Nicola"
+        },
+        {
+            "family": "Catanuto",
+            "given": "Giuseppe"
+        }
+    ],
+    "container-title-short": "Eur J Surg Oncol",
+    "container-title": "European journal of surgical oncology : the journal of the European Society of Surgical Oncology and the British Association of Surgical Oncology",
+    "publisher-place": "England",
+    "ISSN": "0748-7983",
+    "issued": {
+        "date-parts": [
+            [
+                2023,
+                11
+            ]
+        ]
+    },
+    "epub-date": {
+        "date-parts": [
+            [
+                2023,
+                7,
+                17
+            ]
+        ]
+    },
+    "page": "106988",
+    "volume": "49",
+    "issue": "11",
+    "PMID": "37500311",
+    "DOI": "10.1016/j.ejso.2023.106988",
+    "type": "article-journal"
+}
