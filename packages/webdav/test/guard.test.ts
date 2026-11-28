@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import worker, { checkRequest, configProblem, insideZotero, safeKey } from '../src/index';
+import { checkLogin, checkRequest, configProblem, insideZotero, safeKey } from '../src/guard';
+import worker from '../src/index';
 
 const PASSWORD = 'correct-horse-battery-staple';
 const auth = (u = 'zotero', p = PASSWORD) => ({ Authorization: `Basic ${btoa(`${u}:${p}`)}` });
@@ -102,5 +103,47 @@ describe('safeKey', () => {
 		expect(insideZotero('zotero/A.zip')).toBe(true);
 		expect(insideZotero('zotero')).toBe(false);
 		expect(insideZotero('zoterox/A.zip')).toBe(false);
+	});
+});
+
+describe('login check', () => {
+	const basic = (u: string, p: string) => `Basic ${Buffer.from(`${u}:${p}`, 'utf8').toString('base64')}`;
+	const env2 = (over: Record<string, string> = {}) => ({ USERNAME: 'zotero', PASSWORD, ...over });
+
+	it('accepts the right credentials', async () => {
+		expect((await checkLogin(basic('zotero', PASSWORD), env2())).ok).toBe(true);
+	});
+
+	it('ignores whitespace and line breaks pasted around stored or entered values', async () => {
+		expect((await checkLogin(basic('zotero', PASSWORD), env2({ USERNAME: 'zotero\n', PASSWORD: ` ${PASSWORD}\n` }))).ok).toBe(true);
+		expect((await checkLogin(basic(' zotero', `${PASSWORD} `), env2())).ok).toBe(true);
+	});
+
+	it('accepts non-ASCII passwords sent as UTF-8 or Latin-1', async () => {
+		const pw = 'pässwörd-with-ümlauts-123';
+		expect((await checkLogin(basic('zotero', pw), env2({ PASSWORD: pw }))).ok).toBe(true);
+		const latin1 = `Basic ${Buffer.from(`zotero:${pw}`, 'latin1').toString('base64')}`;
+		expect((await checkLogin(latin1, env2({ PASSWORD: pw }))).ok).toBe(true);
+	});
+
+	it('explains refusals without revealing the password', async () => {
+		const r1 = await checkLogin(basic('Zotero', PASSWORD), env2());
+		expect(r1).toMatchObject({ reason: 'username-mismatch', detail: { differsOnlyByCase: true } });
+		const r2 = await checkLogin(basic('zotero', 'wrong'), env2());
+		expect(r2).toMatchObject({ reason: 'password-mismatch', detail: { givenLength: 5, expectedLength: PASSWORD.length } });
+		expect(JSON.stringify(r2)).not.toContain(PASSWORD);
+		expect((await checkLogin(null, env2())).reason).toBe('no-authorization-header');
+		expect((await checkLogin('Bearer abc', env2())).reason).toBe('not-basic-auth');
+		expect((await checkLogin('basic %%%', env2())).reason).toBe('malformed-credentials');
+	});
+
+	it('passes authenticated requests to upstream, which accepts them', async () => {
+		const bucket = { get: async () => null, head: async () => null } as unknown as R2Bucket;
+		const res = await worker.fetch(
+			req('GET', '/zotero/MISSING1.zip', { Authorization: basic('zotero', PASSWORD) }),
+			env({ bucket, USERNAME: 'zotero\n' }),
+			ctx,
+		);
+		expect(res.status).toBe(404); // reached upstream (not 401)
 	});
 });
