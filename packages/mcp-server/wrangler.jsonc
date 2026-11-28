@@ -1,0 +1,47 @@
+// Cloudflare Worker config for the Zotero MCP server.
+// Step-by-step setup: see the README in the repository root.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "zotero-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "vars": {
+    // Your numeric Zotero user ID (zotero.org/settings/keys: "Your userID for use in API calls").
+    "ZOTERO_LIBRARY_ID": "",
+    // GitHub usernames allowed to sign in, comma-separated. Empty = nobody can sign in.
+    "ALLOWED_GITHUB_USERS": "",
+    // The exact URL you add in Claude: https://<worker-name>.<your-subdomain>.workers.dev/mcp
+    "MCP_RESOURCE": "",
+    // "true" adds save_item, create_note and update_item. Default read-only.
+    "ENABLE_WRITES": "false",
+    // "true" lets the hourly job index new PDFs (needs the CACHE binding below).
+    "ENABLE_CRON_INDEXING": "true",
+    "MAX_PDF_MB": "30"
+  },
+
+  // Secrets (never put these in this file): ZOTERO_API_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
+  //   npx wrangler secret put ZOTERO_API_KEY
+
+  "kv_namespaces": [
+    // Required by the OAuth sign-in. Wrangler creates it on first deploy if "id" is omitted.
+    { "binding": "OAUTH_KV" },
+    // Stores extracted PDF text and indexing status.
+    { "binding": "CACHE" }
+  ],
+
+  // Optional: read PDFs from the WebDAV bucket (packages/webdav). Uncomment and set the bucket name.
+  // "r2_buckets": [{ "binding": "ZOTERO_FILES", "bucket_name": "zotero-webdav" }],
+
+  // Optional: Workers AI as a fallback PDF text extractor.
+  // "ai": { "binding": "AI" },
+
+  // Hourly background indexing of new PDFs.
+  "triggers": { "crons": ["17 * * * *"] },
+
+  // PDF extraction needs more than the Free plan's 10 ms CPU per request (Workers Paid plan).
+  "limits": { "cpu_ms": 60000 },
+
+  "observability": { "enabled": true }
+}

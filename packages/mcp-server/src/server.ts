@@ -1,0 +1,150 @@
+import { McpServer } from "@modelcontextprotocol/server";
+import type { z } from "zod";
+import { flag, type Env } from "./env.js";
+import type { PipelineDeps } from "./pdf/fulltext.js";
+import * as fulltext from "./tools/fulltext.js";
+import * as read from "./tools/read.js";
+import * as write from "./tools/write.js";
+import { ZoteroClient } from "./zotero/client.js";
+import { errorResult, json, text } from "./zotero/format.js";
+
+export const VERSION = "0.1.0";
+
+export function makeClient(env: Env): ZoteroClient {
+  return new ZoteroClient({ apiKey: env.ZOTERO_API_KEY, libraryId: env.ZOTERO_LIBRARY_ID });
+}
+
+export function pipelineDeps(env: Env, zot: ZoteroClient): PipelineDeps {
+  const mb = Number(env.MAX_PDF_MB ?? "30");
+  return {
+    zot,
+    cache: env.CACHE,
+    files: env.ZOTERO_FILES,
+    ai: env.AI,
+    maxBytes: (Number.isFinite(mb) && mb > 0 ? Math.min(mb, 100) : 30) * 1024 * 1024,
+  };
+}
+
+type Result = ReturnType<typeof json> | { content: { type: "text"; text: string }[]; isError: true };
+
+/** Run a tool body; turn errors into a short message instead of a stack trace. */
+async function safely(fn: () => Promise<Result>): Promise<Result> {
+  try {
+    return await fn();
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : "Unexpected error");
+  }
+}
+
+const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
+
+export function createServer(env: Env): McpServer {
+  const server = new McpServer({ name: "zotero-cloudflare-mcp", version: VERSION });
+  // A missing secret should surface as a clear tool error, not break tools/list.
+  let zot: ZoteroClient;
+  let setupError: string | undefined;
+  try {
+    zot = makeClient(env);
+  } catch (err) {
+    setupError = err instanceof Error ? err.message : String(err);
+    zot = undefined as unknown as ZoteroClient;
+  }
+
+  const tool = <S extends z.ZodObject>(
+    name: string,
+    description: string,
+    schema: S,
+    annotations: Record<string, boolean>,
+    run: (args: z.infer<S>) => Promise<Result>,
+  ) => {
+    // The generic schema type is too wide for registerTool's overloads; the runtime contract is the same.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (server.registerTool as any).call(server, name, { description, inputSchema: schema, annotations }, (args: unknown) =>
+      setupError ? errorResult(`Server setup problem: ${setupError}`) : safely(() => run(args as z.infer<S>)),
+    );
+  };
+
+  tool(
+    "search_items",
+    "Search the Zotero library. Returns matching top-level items (key, type, title, creators, year, venue, DOI, tags, short abstract) with paging info. qmode=everything also searches indexed PDF full text. Citation keys are not searchable.",
+    read.searchItemsSchema,
+    READ_ONLY,
+    async (a) => json(await read.searchItems(zot, a)),
+  );
+  tool(
+    "get_item",
+    "Get one item's full metadata plus its attachments (key, type, file name) and notes (preview, or full text with includeNotes). For a note key, returns the note text.",
+    read.getItemSchema,
+    READ_ONLY,
+    async (a) => json(await read.getItem(zot, a)),
+  );
+  tool(
+    "list_collections",
+    "List collections with key, name, full path and item count.",
+    read.listCollectionsSchema,
+    READ_ONLY,
+    async (a) => json(await read.listCollections(zot, a)),
+  );
+  tool(
+    "get_collection_items",
+    "List the top-level items in a collection (summaries, paged).",
+    read.getCollectionItemsSchema,
+    READ_ONLY,
+    async (a) => json(await read.getCollectionItems(zot, a)),
+  );
+  tool(
+    "list_tags",
+    "List tags in the library with item counts, optionally filtered by text.",
+    read.listTagsSchema,
+    READ_ONLY,
+    async (a) => json(await read.listTags(zot, a)),
+  );
+  tool(
+    "get_recent_items",
+    "List the most recently added (or modified) top-level items.",
+    read.getRecentItemsSchema,
+    READ_ONLY,
+    async (a) => json(await read.getRecentItems(zot, a)),
+  );
+  tool(
+    "get_library_stats",
+    "Counts of items, attachments, notes, collections, tags and attachments with indexed full text.",
+    read.getLibraryStatsSchema,
+    READ_ONLY,
+    async () => json(await read.getLibraryStats(zot)),
+  );
+  tool(
+    "get_item_fulltext",
+    "Read the text of an item's PDF (or other indexed attachment), by page range and in chunks. Returns a JSON header (pages, character range, nextOffset for the next chunk) followed by the text with page markers. Extracts unindexed PDFs on the fly and saves the text back to Zotero for search. Scanned PDFs without a text layer are reported, not OCR'd.",
+    fulltext.getItemFulltextSchema,
+    { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+    async (a) => text(await fulltext.getItemFulltext(pipelineDeps(env, zot), a)),
+  );
+
+  if (flag(env.ENABLE_WRITES)) {
+    const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
+    tool(
+      "save_item",
+      "Create a new Zotero item from metadata. Returns the new item key.",
+      write.saveItemSchema,
+      WRITE,
+      async (a) => json(await write.saveItem(zot, a)),
+    );
+    tool(
+      "create_note",
+      "Create a note, attached to an item or standalone. Returns the note key.",
+      write.createNoteSchema,
+      WRITE,
+      async (a) => json(await write.createNote(zot, a)),
+    );
+    tool(
+      "update_item",
+      "Add/remove tags, add/remove collections, and edit fields of an item. Never replaces the whole tag or collection list. Fails safely if the item changed meanwhile. Returns the resulting tags and collections.",
+      write.updateItemSchema,
+      { ...WRITE, idempotentHint: true },
+      async (a) => json(await write.updateItem(zot, a)),
+    );
+  }
+
+  return server;
+}
