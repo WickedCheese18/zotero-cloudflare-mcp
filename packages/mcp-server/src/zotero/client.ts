@@ -54,7 +54,8 @@ export class ZoteroClient {
   }
 
   url(path: string, query?: Query): string {
-    const u = new URL(ZOTERO_API + (path.startsWith("/users/") || path.startsWith("/keys") ? path : this.prefix + path));
+    const global = /^\/(users\/|keys|items\/new\b|itemTypes\b|itemTypeFields\b|itemTypeCreatorTypes\b|itemFields\b|creatorFields\b)/.test(path);
+    const u = new URL(ZOTERO_API + (global ? path : this.prefix + path));
     for (const [k, v] of Object.entries(query ?? {})) {
       if (v === undefined || v === null || v === "") continue;
       if (Array.isArray(v)) for (const item of v) u.searchParams.append(k, item);

@@ -26,6 +26,7 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 | `get_library_stats` | Counts of items, attachments, notes, collections, tags, indexed PDFs. |
 | `get_item_fulltext` | Text of an item's PDF, by page range (`"3-7"`) and in chunks (`offset`, `maxChars`). |
 | `save_item` \* | Creates an item from metadata. |
+| `import_by_doi` \* | Creates items from DOIs or PubMed IDs (up to 20 at once), with full metadata from doi.org (Crossref/DataCite) or PubMed. Skips ones already in the library and returns their keys. |
 | `create_note` \* | Adds a note to an item, or a standalone note. |
 | `update_item` \* | Adds/removes tags, adds/removes collections, edits fields. Never replaces the whole tag or collection list; refuses if the item changed in the meantime. |
 | `attach_pdf_from_url` \* | Downloads a PDF and attaches it to an existing item, after automatic safety and match checks (see [Attaching PDFs](#attaching-pdfs-from-a-link)). |
@@ -165,7 +166,7 @@ Add these as **Text** variables under your Worker's **Settings → Variables and
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ENABLE_WRITES` | `false` | `true` adds `save_item`, `create_note`, `update_item` and `attach_pdf_from_url`. Needs *Allow write access* on the Zotero key. |
+| `ENABLE_WRITES` | `false` | `true` adds `save_item`, `import_by_doi`, `create_note`, `update_item` and `attach_pdf_from_url`. Needs *Allow write access* on the Zotero key. |
 | `ENABLE_CRON_INDEXING` | `true` | Hourly indexing of new PDFs. |
 | `INDEX_PER_RUN` | `5` | PDFs indexed per hourly run (max 20). |
 | `MAX_PDF_MB` | `30` | Largest PDF the server will download. |

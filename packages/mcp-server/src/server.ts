@@ -4,6 +4,7 @@ import { flag, type Env } from "./env.js";
 import type { PipelineDeps } from "./pdf/fulltext.js";
 import * as attach from "./tools/attach.js";
 import * as fulltext from "./tools/fulltext.js";
+import * as importTool from "./tools/import.js";
 import * as read from "./tools/read.js";
 import * as write from "./tools/write.js";
 import { ZoteroClient } from "./zotero/client.js";
@@ -130,6 +131,13 @@ export function createServer(env: Env): McpServer {
       write.saveItemSchema,
       WRITE,
       async (a) => json(await write.saveItem(zot, a)),
+    );
+    tool(
+      "import_by_doi",
+      "Create Zotero items from DOIs or PubMed IDs (up to 20), with full metadata looked up from doi.org (Crossref/DataCite) or PubMed. Skips identifiers already in the library and returns the existing key instead. Optional collections and tags. Returns each identifier's outcome and new item key.",
+      importTool.importByDoiSchema,
+      { ...WRITE, openWorldHint: true },
+      async (a) => json(await importTool.importByDoi(zot, a)),
     );
     tool(
       "create_note",
