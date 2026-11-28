@@ -84,62 +84,45 @@ You need:
 
 - A **Zotero account** with your library synced to zotero.org.
 - A **Cloudflare account** (free to create) on the **Workers Paid** plan ($5/month). Upgrade under *Workers & Pages → Plans* in the [Cloudflare dashboard](https://dash.cloudflare.com/).
-- A **GitHub account** (used only to sign in).
-- **Node.js** 20 or newer: download the LTS installer from [nodejs.org](https://nodejs.org/) and run it with the default options.
-- This repository on your computer: on GitHub click **Code → Download ZIP** and unzip it, or `git clone https://github.com/WickedCheese18/zotero-cloudflare-mcp.git`.
+- A **GitHub account**: it holds your copy of this code, and you sign in with it.
 
-All commands below are for **Windows PowerShell**. They work the same in macOS/Linux terminals (use `/` instead of `\` in paths).
+Everything below happens in a web browser, so a phone or tablet works too. You don't need to install anything. Cloudflare builds the server straight from GitHub and redeploys it whenever the repository changes.
 
 ## Deploy, step by step
 
-### 1. Install and sign in to Cloudflare
+### 1. Get your own copy of the repository
 
-Open PowerShell in the repository folder (in File Explorer, open the folder, type `powershell` in the address bar and press Enter), then:
-
-```powershell
-npm install
-cd packages\mcp-server
-npx wrangler login
-```
-
-`wrangler login` opens your browser; click **Allow**.
+On this repository's GitHub page, click **Fork → Create fork**. (If you are the repository owner, skip this.)
 
 ### 2. Create a Zotero API key
 
 1. Go to [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and sign in.
-2. Note the number after **"Your userID for use in API calls is"**. That is your library ID.
+2. Note the number after **"Your userID for use in API calls is"**. That is your library ID (not secret).
 3. Click **Create new private key**. Name it e.g. `Cloudflare MCP`. Under **Personal Library**, tick:
    - **Allow library access** (needed to read items and download PDFs)
    - **Allow notes access** (needed to read notes)
    - **Allow write access** (needed to save extracted PDF text back to Zotero, and for the optional write tools). If you leave this off, the server still works and keeps extracted text in its own cache, but Zotero search won't find it.
-4. Leave *Default Group Permissions* at **None**. Click **Save Key** and copy the key; Zotero shows it only once.
+4. Leave *Default Group Permissions* at **None**. Click **Save Key** and keep the key somewhere private (a password manager); Zotero shows it only once.
 
-### 3. Fill in the settings
+### 3. Create the Worker from GitHub
 
-Open `packages\mcp-server\wrangler.jsonc` in a text editor (Notepad is fine) and set:
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com/), go to **Workers & Pages → Create application** and choose to import a repository from **GitHub**. The first time, Cloudflare asks to connect to GitHub; allow it access to your copy of this repository.
+2. Pick the repository, then fill in the project settings:
 
-```jsonc
-"ZOTERO_LIBRARY_ID": "1234567",          // your userID from step 2
-"ALLOWED_GITHUB_USERS": "your-github-username",
-```
+   | Setting | Value |
+   | --- | --- |
+   | Project / Worker name | `zotero-mcp` (must match `name` in `packages/mcp-server/wrangler.jsonc`) |
+   | Branch | `main` |
+   | Root directory | `packages/mcp-server` |
+   | Build command | `cd ../.. && npm ci` |
+   | Deploy command | `npx wrangler deploy` (the default) |
 
-Leave `MCP_RESOURCE` empty for now.
+3. Click **Save and Deploy** and wait for the build to finish (a few minutes). Cloudflare creates the two storage namespaces it needs automatically.
+4. Note your server's address, shown on the Worker's page: `https://zotero-mcp.<your-subdomain>.workers.dev`. Opening it should show a short "Zotero MCP server" page.
 
-### 4. First deploy (to learn your server's address)
+From now on, every change pushed to `main` is built and deployed automatically.
 
-```powershell
-npx wrangler deploy
-```
-
-Wrangler creates the two KV namespaces automatically and prints an address like `https://zotero-mcp.<your-subdomain>.workers.dev`. (If your Wrangler version asks for KV namespace IDs instead, run `npx wrangler kv namespace create OAUTH_KV` and `npx wrangler kv namespace create CACHE`, and paste each printed `id` into the matching line in `wrangler.jsonc`.)
-
-Now set `MCP_RESOURCE` in `wrangler.jsonc` to that address **plus `/mcp`**:
-
-```jsonc
-"MCP_RESOURCE": "https://zotero-mcp.<your-subdomain>.workers.dev/mcp",
-```
-
-### 5. Create a GitHub OAuth App (for sign-in)
+### 4. Create a GitHub OAuth App (for sign-in)
 
 1. Go to [github.com/settings/developers](https://github.com/settings/developers) → **OAuth Apps** → **New OAuth App**.
 2. Fill in:
@@ -150,49 +133,47 @@ Now set `MCP_RESOURCE` in `wrangler.jsonc` to that address **plus `/mcp`**:
 
 The app only asks GitHub for your public profile (to learn your username). It gets no access to your repositories.
 
-### 6. Store the secrets
+### 5. Enter your settings and secrets
 
-Each command asks you to paste a value. Secrets are stored encrypted by Cloudflare and never appear in files.
+In Cloudflare: your Worker → **Settings → Variables and Secrets → Add**. Add each of these, then click **Deploy**:
 
-```powershell
-npx wrangler secret put ZOTERO_API_KEY
-npx wrangler secret put GITHUB_CLIENT_ID
-npx wrangler secret put GITHUB_CLIENT_SECRET
-```
+| Name | Type | Value |
+| --- | --- | --- |
+| `ZOTERO_LIBRARY_ID` | Text | your userID from step 2 |
+| `ALLOWED_GITHUB_USERS` | Text | your GitHub username (several: comma-separated) |
+| `ZOTERO_API_KEY` | **Secret** | the Zotero key from step 2 |
+| `GITHUB_CLIENT_ID` | **Secret** | from step 4 |
+| `GITHUB_CLIENT_SECRET` | **Secret** | from step 4 |
 
-### 7. Deploy again
+Secrets are stored encrypted and can't be viewed again. These values live only in Cloudflare, never in the repository, and later deploys from GitHub keep them (the config sets `keep_vars`).
 
-```powershell
-npx wrangler deploy
-```
-
-Opening your server's address in a browser should show a short "Zotero MCP server" page.
-
-### 8. Connect Claude
+### 6. Connect Claude
 
 - **claude.ai (web) and the phone apps:** In claude.ai, open *Settings → Connectors → Add custom connector*. Enter a name and the URL `https://zotero-mcp.<your-subdomain>.workers.dev/mcp`, then click **Connect**. A page asks whether to allow Claude; click **Allow**, then sign in with GitHub. Connectors you add on the web also appear in the Claude phone apps.
 - **Claude Desktop:** same steps under *Settings → Connectors*.
-- **Claude Code:**
-
-  ```powershell
-  claude mcp add --transport http zotero https://zotero-mcp.<your-subdomain>.workers.dev/mcp
-  ```
-
-  then run `/mcp` inside Claude Code to sign in.
+- **Claude Code:** `claude mcp add --transport http zotero https://zotero-mcp.<your-subdomain>.workers.dev/mcp`, then run `/mcp` inside Claude Code to sign in.
 
 Try: *"Search my Zotero library for papers on attention mechanisms and summarise the methods section of the most recent one."*
 
+### Prefer the command line?
+
+From a clone: `npm install`, then in `packages/mcp-server` run `npx wrangler login` and `npx wrangler deploy`. Set the step 5 values with `npx wrangler secret put NAME` (secrets) or in the dashboard (text values).
+
 ## Optional settings
 
-All in `packages\mcp-server\wrangler.jsonc` under `vars`; run `npx wrangler deploy` after changing them.
+Add these as **Text** variables under your Worker's **Settings → Variables and Secrets**, then click **Deploy**:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ENABLE_WRITES` | `"false"` | `"true"` adds `save_item`, `create_note`, `update_item` and `attach_pdf_from_url`. Needs *Allow write access* on the Zotero key. |
-| `ENABLE_CRON_INDEXING` | `"true"` | Hourly indexing of new PDFs. |
-| `INDEX_PER_RUN` | `"5"` | PDFs indexed per hourly run (max 20). |
-| `MAX_PDF_MB` | `"30"` | Largest PDF the server will download. |
-| `ALLOWED_GITHUB_USERS` | — | Comma-separated GitHub usernames. Removing a name locks that account out on its next request. |
+| `ENABLE_WRITES` | `false` | `true` adds `save_item`, `create_note`, `update_item` and `attach_pdf_from_url`. Needs *Allow write access* on the Zotero key. |
+| `ENABLE_CRON_INDEXING` | `true` | Hourly indexing of new PDFs. |
+| `INDEX_PER_RUN` | `5` | PDFs indexed per hourly run (max 20). |
+| `MAX_PDF_MB` | `30` | Largest PDF the server will download. |
+| `MCP_RESOURCE` | your address + `/mcp` | Only needed with a custom domain that serves several hostnames. |
+
+Removing a name from `ALLOWED_GITHUB_USERS` locks that account out on its next request.
+
+These two are changed in the code instead. Edit `packages/mcp-server/wrangler.jsonc` on GitHub (open the file, click the pencil icon, then **Commit changes**), and Cloudflare redeploys automatically:
 
 - **PDFs in WebDAV on R2:** set up [packages/webdav](packages/webdav/README.md), then uncomment the `r2_buckets` line (binding `ZOTERO_FILES`). The server checks R2 first and falls back to Zotero Storage, so mixed setups work.
 - **Workers AI fallback extractor:** uncomment the `"ai"` line.
@@ -201,7 +182,7 @@ All in `packages\mcp-server\wrangler.jsonc` under `vars`; run `npx wrangler depl
 
 - **Only you can sign in.** Sign-in goes through GitHub and only usernames in `ALLOWED_GITHUB_USERS` get through; the list is checked again on every request. Every app that connects must first be approved on a consent page showing where access will be sent.
 - **No tokens in URLs.** Claude gets short-lived OAuth tokens (1 hour, refreshed automatically) bound to your server's address.
-- **Secrets** live only in Cloudflare's encrypted secret store (`wrangler secret put`). `.dev.vars` (local testing) is git-ignored. Never commit keys.
+- **Secrets** live only in Cloudflare's encrypted secret store (added as **Secret** in the dashboard, or with `wrangler secret put`). `.dev.vars` (local testing) is git-ignored. Never commit keys.
 - The server **never logs** API keys, tokens or file contents.
 - **Read-only unless you opt in**, and no delete tools at all. (The only delete the server ever does is removing an attachment it created moments earlier when that attachment's upload fails.)
 - Your Zotero API key can do whatever its permissions allow. Use a dedicated key for this server, and revoke it at zotero.org/settings/keys if you stop using it.
@@ -233,14 +214,15 @@ Design notes:
 
 | Symptom | Fix |
 | --- | --- |
-| Browser shows "Setup needed: set MCP_RESOURCE…" | Step 4: set `MCP_RESOURCE` to your address + `/mcp` and deploy again. |
+| The build fails | Open the build log (Worker → *Deployments*). Check the step 3 settings: name `zotero-mcp`, root directory `packages/mcp-server`, build command `cd ../.. && npm ci`. |
+| Tools say "Server setup problem: ZOTERO_API_KEY is not set" | Add the step 5 variables and secrets, then click **Deploy**. |
 | "Not allowed" after GitHub sign-in | Your GitHub username isn't in `ALLOWED_GITHUB_USERS` (not case-sensitive). |
 | "GitHub sign-in failed" | Check the GitHub secrets and that the OAuth App's callback URL ends in `/callback`. |
-| Tools say "Forbidden: the Zotero API key lacks permission" | Recreate the key with the permissions in step 2. |
+| Tools say "Forbidden: the Zotero API key lacks permission" | Recreate the key with the permissions in step 2 and update the `ZOTERO_API_KEY` secret. |
 | "File not found in Zotero Storage" | The file hasn't synced from Zotero desktop yet, it's a linked file, or it lives in WebDAV and `ZOTERO_FILES` isn't configured. |
 | PDF tools time out or fail on the Free plan | Upgrade to Workers Paid. |
 
-Live logs: `npx wrangler tail` in `packages\mcp-server`.
+Live logs: your Worker → **Observability** (or **Logs**) in the Cloudflare dashboard, or `npx wrangler tail` from a clone.
 
 ## License
 
