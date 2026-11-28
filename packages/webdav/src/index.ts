@@ -3,7 +3,7 @@
  * r2-webdav handler (src/webdav.ts). Only the default handler is exported here,
  * since the Workers runtime may reject other named exports from the entry module.
  */
-import { checkLogin, checkRequest, configProblem, INTERNAL_AUTH, INTERNAL_PASS, INTERNAL_USER, logRefusal, plain } from './guard';
+import { checkLogin, checkRequest, configProblem, ensureZoteroFolder, INTERNAL_AUTH, INTERNAL_PASS, INTERNAL_USER, logRefusal, plain } from './guard';
 import upstream, { type Env } from './webdav';
 
 export default {
@@ -25,6 +25,8 @@ export default {
 				logRefusal(request, blocked.status, { reason: 'path-rule' });
 				return blocked;
 			}
+			// Only for logged-in, allowed requests, so strangers and refused requests never write.
+			if ((await ensureZoteroFolder(env.bucket)) === 'created') console.log(JSON.stringify({ event: 'webdav_created_zotero_folder' }));
 		}
 		const forwarded = new Request(request);
 		forwarded.headers.set('Authorization', INTERNAL_AUTH);

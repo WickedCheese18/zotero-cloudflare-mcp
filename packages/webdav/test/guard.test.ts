@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkLogin, checkRequest, configProblem, insideZotero, safeKey } from '../src/guard';
+import { checkLogin, checkRequest, configProblem, ensureZoteroFolder, insideZotero, resetZoteroFolderCache, safeKey } from '../src/guard';
 import worker from '../src/index';
 
 const PASSWORD = 'correct-horse-battery-staple';
@@ -138,12 +138,66 @@ describe('login check', () => {
 	});
 
 	it('passes authenticated requests to upstream, which accepts them', async () => {
-		const bucket = { get: async () => null, head: async () => null } as unknown as R2Bucket;
+		const bucket = { get: async () => null, head: async () => null, put: async () => {} } as unknown as R2Bucket;
 		const res = await worker.fetch(
 			req('GET', '/zotero/MISSING1.zip', { Authorization: basic('zotero', PASSWORD) }),
 			env({ bucket, USERNAME: 'zotero\n' }),
 			ctx,
 		);
 		expect(res.status).toBe(404); // reached upstream (not 401)
+	});
+});
+
+describe('zotero folder', () => {
+	const basicOk = { Authorization: `Basic ${btoa(`zotero:${PASSWORD}`)}` };
+
+	function memoryBucket() {
+		const objects = new Map<string, { customMetadata?: Record<string, string> }>();
+		const puts: string[] = [];
+		const bucket = {
+			async head(key: string) {
+				if (!objects.has(key)) return null;
+				return {
+					key,
+					size: 0,
+					etag: 'e',
+					httpEtag: '"e"',
+					uploaded: new Date(0),
+					httpMetadata: {},
+					customMetadata: objects.get(key)!.customMetadata,
+				};
+			},
+			async put(key: string, _v: unknown, opts?: { customMetadata?: Record<string, string> }) {
+				puts.push(key);
+				objects.set(key, { customMetadata: opts?.customMetadata });
+			},
+			async get() {
+				return null;
+			},
+			async list() {
+				return { objects: [], truncated: false };
+			},
+		} as unknown as R2Bucket;
+		return { bucket, objects, puts };
+	}
+
+	it('is created after the first successful login, never for strangers', async () => {
+		resetZoteroFolderCache();
+		const { bucket, objects, puts } = memoryBucket();
+		await worker.fetch(req('PROPFIND', '/zotero/', { Depth: '0' }), env({ bucket }), ctx); // no login
+		expect(puts).toEqual([]);
+		const res = await worker.fetch(req('PROPFIND', '/zotero/', { Depth: '0', ...basicOk }), env({ bucket }), ctx);
+		expect(res.status).toBe(207); // Verify sees the folder straight away
+		expect(objects.get('zotero')?.customMetadata).toEqual({ resourcetype: '<collection />' });
+		await worker.fetch(req('PROPFIND', '/zotero/', { Depth: '0', ...basicOk }), env({ bucket }), ctx);
+		expect(puts).toEqual(['zotero']); // only once
+	});
+
+	it('leaves an existing folder alone', async () => {
+		resetZoteroFolderCache();
+		const { bucket, objects, puts } = memoryBucket();
+		objects.set('zotero', { customMetadata: { resourcetype: '<collection />' } });
+		expect(await ensureZoteroFolder(bucket)).toBe('existed');
+		expect(puts).toEqual([]);
 	});
 });

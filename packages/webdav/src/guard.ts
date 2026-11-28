@@ -188,6 +188,29 @@ export async function checkLogin(header: string | null, env: Pick<Env, 'USERNAME
 	return best;
 }
 
+/**
+ * Make sure the zotero/ folder exists, in the same form upstream's MKCOL creates it.
+ * Zotero for iOS clears its saved login when Verify finds the folder missing, then sends
+ * the MKCOL to create it without credentials, which any protected server refuses.
+ * Creating the folder up front lets Verify pass on the first try. Checked once per isolate.
+ */
+let zoteroFolderKnown = false;
+
+export async function ensureZoteroFolder(bucket: R2Bucket): Promise<'existed' | 'created'> {
+	if (zoteroFolderKnown) return 'existed';
+	const existing = await bucket.head('zotero');
+	if (!existing) {
+		await bucket.put('zotero', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+	}
+	zoteroFolderKnown = true;
+	return existing ? 'existed' : 'created';
+}
+
+/** For tests. */
+export function resetZoteroFolderCache(): void {
+	zoteroFolderKnown = false;
+}
+
 export function logRefusal(request: Request, status: number, info: Record<string, unknown>): void {
 	const url = new URL(request.url);
 	console.log(

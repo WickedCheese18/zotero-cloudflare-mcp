@@ -39,7 +39,7 @@ You need the Cloudflare account and GitHub copy of this repository from the main
 
 4. **Set the login.** Your Worker → **Settings → Variables and Secrets → Add**. Add `USERNAME` (type **Secret**, any name you like) and `PASSWORD` (type **Secret**, the password from step 3), then click **Deploy**.
 
-5. **Point Zotero at it.** In Zotero desktop: *Settings → Sync → File Syncing*. Under *Sync attachment files in My Library using*, choose **WebDAV**. Enter your Worker's address (`https://zotero-webdav.<your-subdomain>.workers.dev`) as the URL (Zotero adds `/zotero/` itself), plus your username and password. Click **Verify Server**; if Zotero offers to create the `zotero` folder, accept. On iOS: *Settings → Sync → File Syncing → WebDAV*, same values.
+5. **Point Zotero at it.** In Zotero desktop: *Settings → Sync → File Syncing*. Under *Sync attachment files in My Library using*, choose **WebDAV**. Enter your Worker's address (`https://zotero-webdav.<your-subdomain>.workers.dev`) as the URL (Zotero adds `/zotero/` itself), plus your username and password. Click **Verify Server**. The server creates the `zotero` folder itself on the first successful login, so Zotero shouldn't need to; if it offers to, accept. On iOS: *Settings → Sync → File Syncing → WebDAV*, same values.
 
 6. **Let the MCP server use the bucket.** On GitHub, open `packages/mcp-server/wrangler.jsonc`, click the pencil icon, and uncomment the `r2_buckets` line so it reads:
 
