@@ -8,10 +8,16 @@ import { makeClient, pipelineDeps } from "./server.js";
 import { isPdfAttachment, isStoredFile } from "./zotero/format.js";
 import type { Item, ItemData } from "./zotero/types.js";
 
-/** PDFs processed per run; keeps each run well inside CPU and subrequest limits. */
-export const MAX_PER_RUN = 3;
-/** Attachments scanned per run (newest first). */
-export const MAX_SCAN = 500;
+/** Default PDFs processed per run; keeps each run well inside CPU and subrequest limits. */
+export const DEFAULT_PER_RUN = 5;
+
+export function perRun(env: Pick<Env, "INDEX_PER_RUN">): number {
+  const n = Number(env.INDEX_PER_RUN ?? DEFAULT_PER_RUN);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 20) : DEFAULT_PER_RUN;
+}
+
+/** Attachments scanned per run, newest first (20 API pages). Older ones are reached via get_item_fulltext. */
+export const MAX_SCAN = 2000;
 const MAX_ATTEMPTS = 3;
 
 export interface IndexReport {
@@ -63,7 +69,7 @@ export async function runIndexing(env: Env, deps?: PipelineDeps): Promise<IndexR
     return { scanned: 0, candidates: 0, results: [], skippedReason: "CACHE KV binding is required for background indexing" };
   }
   const withCache = { ...d, cache: d.cache };
-  const { candidates, scanned } = await findCandidates(withCache, MAX_PER_RUN);
+  const { candidates, scanned } = await findCandidates(withCache, perRun(env));
   const results: IndexReport["results"] = [];
   for (const att of candidates) {
     try {

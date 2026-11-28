@@ -18,6 +18,8 @@
     "ENABLE_WRITES": "false",
     // "true" lets the hourly job index new PDFs (needs the CACHE binding below).
     "ENABLE_CRON_INDEXING": "true",
+    // PDFs indexed per hourly run (max 20).
+    "INDEX_PER_RUN": "5",
     "MAX_PDF_MB": "30"
   },
 

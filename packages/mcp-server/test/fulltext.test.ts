@@ -156,7 +156,7 @@ describe("get_item_fulltext", () => {
 });
 
 describe("cron indexing", () => {
-  it("skips indexed and already-tried attachments and processes at most 3", async () => {
+  it("skips indexed and already-tried attachments and processes at most INDEX_PER_RUN", async () => {
     const atts = ["PDF00001", "PDF00002", "PDF00003", "PDF00004", "PDF00005", "PDF00006"].map((k) =>
       item(k, { itemType: "attachment", contentType: "application/pdf", linkMode: "imported_file", md5: k }),
     );
@@ -184,7 +184,7 @@ describe("cron indexing", () => {
       cache,
       maxBytes: 1e6,
     };
-    const report = await runIndexing({} as Env, deps);
+    const report = await runIndexing({ INDEX_PER_RUN: "3" } as Env, deps);
     expect(report.candidates).toBe(3);
     expect(processed).toEqual(["PDF00003", "PDF00004", "PDF00005"]);
     expect(report.results.every((r) => r.state === "unavailable")).toBe(true);

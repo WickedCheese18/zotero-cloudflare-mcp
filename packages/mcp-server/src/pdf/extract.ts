@@ -13,7 +13,7 @@ const MIN_CHARS_PER_PAGE = 40;
 
 export function cleanPage(text: string): string {
   return text
-    .replace(/\u0000/g, "")
+    .replaceAll("\u0000", "")
     .replace(/([a-z])-\n([a-z])/g, "$1$2") // re-join words hyphenated across lines
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")

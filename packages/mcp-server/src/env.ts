@@ -20,6 +20,8 @@ export interface Env {
   ENABLE_WRITES?: string;
   /** "true" to let the hourly cron index new PDFs. Default on when the cron trigger is configured. */
   ENABLE_CRON_INDEXING?: string;
+  /** PDFs the hourly job indexes per run (default 5, max 20). */
+  INDEX_PER_RUN?: string;
   /** Max PDF size in MB to download and extract. Default 30. */
   MAX_PDF_MB?: string;
 

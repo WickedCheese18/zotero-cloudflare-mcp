@@ -1,0 +1,23 @@
+zotero-cloudflare-mcp / packages/webdav
+
+This package contains code from r2-webdav by abersheeran
+(https://github.com/abersheeran/r2-webdav), licensed under the Apache License,
+Version 2.0. Copyright 2026 abersheeran. See LICENSE in this folder.
+
+- src/webdav.ts is an unmodified copy of upstream src/index.ts at commit
+  6ce5bfecdafad83834a1773c3655a495aff1362b.
+
+Changes made in this repository (in new files, not in upstream code):
+
+- src/index.ts wraps the upstream handler and:
+  * refuses all requests when the USERNAME or PASSWORD secret is missing,
+    empty or shorter than 16 characters (upstream would accept
+    "undefined:undefined" credentials when the secrets were not set);
+  * allows changes only inside /zotero/ (refuses PUT/DELETE/MKCOL/PROPPATCH/
+    LOCK/UNLOCK/COPY/MOVE elsewhere, including DELETE of / which in upstream
+    deletes every object in the bucket);
+  * requires COPY/MOVE destinations to be inside /zotero/ on the same host;
+  * rejects ambiguous paths (encoded slashes, backslashes, "." and "..");
+  * refuses PROPFIND with "Depth: infinity".
+- package.json pins @xmldom/xmldom to ^0.8.15 (security fixes within 0.8.x).
+- Tests in test/.

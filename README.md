@@ -1,2 +1,233 @@
 # zotero-cloudflare-mcp
-Self-hosted remote MCP server for Zotero on Cloudflare Workers — OAuth, PDF full-text without Zotero desktop, optional R2 WebDAV storage.
+
+Self-hosted remote MCP server for your Zotero library, running on your own Cloudflare account. Claude can search your library and read your PDFs from the claude.ai website, the Claude phone apps, Claude Desktop and Claude Code, **without Zotero desktop running**.
+
+> Not affiliated with, endorsed by or sponsored by Zotero or the Corporation for Digital Scholarship. "Zotero" is used only to describe what this software connects to.
+
+## What it does
+
+- **Searches and reads your library** through the [Zotero Web API](https://www.zotero.org/support/dev/web_api/v3/start): items, collections, tags, notes, recent additions.
+- **Reads PDF text** page by page and in chunks, so long papers don't flood the conversation.
+- **Indexes PDFs Zotero hasn't indexed.** Zotero's API only has full text for PDFs that Zotero desktop has already processed. This server downloads the PDF itself, extracts the text and **saves it back to Zotero's full-text index**, so it becomes searchable everywhere, including in Zotero itself. An hourly background job does this for new PDFs, so papers you add from your phone become searchable without asking.
+- **Sign-in with GitHub**, limited to the GitHub usernames you list. Works as a claude.ai custom connector.
+- **Read-only by default.** Optional write tools (add items, add notes, add/remove tags and collections) are off unless you turn them on. There are **no delete tools**.
+- **Optional WebDAV file storage on Cloudflare R2** ([packages/webdav](packages/webdav)) as a cheaper alternative to Zotero Storage. The MCP server can read PDFs from either.
+
+### Tools
+
+| Tool | What it returns |
+| --- | --- |
+| `search_items` | Matching items (title, creators, year, venue, DOI, tags, short abstract), with paging. `qmode: everything` also searches indexed full text. |
+| `get_item` | Full metadata of one item plus its attachments and notes. |
+| `list_collections` | All collections with their full path and item counts. |
+| `get_collection_items` | Items in one collection. |
+| `list_tags` | Tags with item counts. |
+| `get_recent_items` | Most recently added or modified items. |
+| `get_library_stats` | Counts of items, attachments, notes, collections, tags, indexed PDFs. |
+| `get_item_fulltext` | Text of an item's PDF, by page range (`"3-7"`) and in chunks (`offset`, `maxChars`). |
+| `save_item` \* | Creates an item from metadata. |
+| `create_note` \* | Adds a note to an item, or a standalone note. |
+| `update_item` \* | Adds/removes tags, adds/removes collections, edits fields. Never replaces the whole tag or collection list; refuses if the item changed in the meantime. |
+
+\* Only when `ENABLE_WRITES` is `"true"`.
+
+### Limits
+
+- **Citation keys are not searchable.** Zotero's quick search doesn't index them (e.g. Better BibTeX keys). Search by title, author or year instead.
+- **Scanned PDFs without a text layer** are detected and reported, but not OCR'd.
+- **PDFs over 30 MB** are skipped (change with `MAX_PDF_MB`; Workers have 128 MB of memory).
+- **Linked files** (files that live only on one computer, not synced to Zotero Storage or WebDAV) can't be read.
+- **Personal library only.** Group libraries are not supported in this version.
+- Attaching PDFs from a URL is not included in this version.
+- The background job indexes 5 PDFs per hour by default (`INDEX_PER_RUN`, up to 20) and looks at the 2,000 most recent attachments. A large backlog of older, unindexed PDFs takes a while. Any PDF is indexed immediately when Claude reads it with `get_item_fulltext`.
+
+### Costs
+
+| | Needed? | Cost |
+| --- | --- | --- |
+| Cloudflare **Workers Paid** plan | Yes, for PDF text extraction and background indexing | US$5/month, includes far more requests and CPU time than one person uses |
+| Workers KV (2 namespaces) | Yes | Within the included allowance for personal use |
+| R2 (WebDAV file storage) | Optional | First 10 GB free, then about US$0.015 per GB-month |
+| Workers AI (fallback text extractor) | Optional, off by default | Pay per use |
+| Zotero Storage | Only if you use it for files | Free up to 300 MB, paid plans beyond |
+| GitHub account and OAuth App | Yes, for sign-in | Free |
+
+On the Workers **Free** plan (10 ms CPU per request) the metadata tools should work, but reading or indexing PDFs will fail, because extracting a typical paper takes 100–700 ms of CPU. Check Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) for current numbers.
+
+## How PDF text works
+
+When Claude asks for an item's text:
+
+1. If this server extracted the PDF before, the stored text (with page boundaries) is used.
+2. Otherwise, if Zotero already has indexed full text, that is used.
+3. Otherwise the PDF is downloaded, from the R2 WebDAV bucket if configured (Zotero stores each file there as `zotero/KEY.zip`), otherwise from Zotero Storage.
+4. Text is extracted page by page with [unpdf](https://github.com/unjs/unpdf) (PDF.js) inside the Worker. In tests on real papers this took 0.1–0.25 s per paper in the Workers runtime and keeps page boundaries, which page ranges need. Workers AI's `toMarkdown()` can be enabled as a fallback for PDFs unpdf can't open; it returns text without page boundaries and was not tested against real papers for this release.
+5. The text is **written back** to Zotero (`PUT …/fulltext`) with page breaks, so Zotero search (`qmode: everything`) and all your Zotero apps can find it. If your API key can't write, the text is kept in the server's KV cache instead. Text that Zotero desktop indexed is never overwritten.
+
+## Before you start
+
+You need:
+
+- A **Zotero account** with your library synced to zotero.org.
+- A **Cloudflare account** (free to create) on the **Workers Paid** plan ($5/month). Upgrade under *Workers & Pages → Plans* in the [Cloudflare dashboard](https://dash.cloudflare.com/).
+- A **GitHub account** (used only to sign in).
+- **Node.js** 20 or newer: download the LTS installer from [nodejs.org](https://nodejs.org/) and run it with the default options.
+- This repository on your computer: on GitHub click **Code → Download ZIP** and unzip it, or `git clone https://github.com/WickedCheese18/zotero-cloudflare-mcp.git`.
+
+All commands below are for **Windows PowerShell**. They work the same in macOS/Linux terminals (use `/` instead of `\` in paths).
+
+## Deploy, step by step
+
+### 1. Install and sign in to Cloudflare
+
+Open PowerShell in the repository folder (in File Explorer, open the folder, type `powershell` in the address bar and press Enter), then:
+
+```powershell
+npm install
+cd packages\mcp-server
+npx wrangler login
+```
+
+`wrangler login` opens your browser; click **Allow**.
+
+### 2. Create a Zotero API key
+
+1. Go to [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and sign in.
+2. Note the number after **"Your userID for use in API calls is"**. That is your library ID.
+3. Click **Create new private key**. Name it e.g. `Cloudflare MCP`. Under **Personal Library**, tick:
+   - **Allow library access** (needed to read items and download PDFs)
+   - **Allow notes access** (needed to read notes)
+   - **Allow write access** (needed to save extracted PDF text back to Zotero, and for the optional write tools). If you leave this off, the server still works and keeps extracted text in its own cache, but Zotero search won't find it.
+4. Leave *Default Group Permissions* at **None**. Click **Save Key** and copy the key; Zotero shows it only once.
+
+### 3. Fill in the settings
+
+Open `packages\mcp-server\wrangler.jsonc` in a text editor (Notepad is fine) and set:
+
+```jsonc
+"ZOTERO_LIBRARY_ID": "1234567",          // your userID from step 2
+"ALLOWED_GITHUB_USERS": "your-github-username",
+```
+
+Leave `MCP_RESOURCE` empty for now.
+
+### 4. First deploy (to learn your server's address)
+
+```powershell
+npx wrangler deploy
+```
+
+Wrangler creates the two KV namespaces automatically and prints an address like `https://zotero-mcp.<your-subdomain>.workers.dev`. (If your Wrangler version asks for KV namespace IDs instead, run `npx wrangler kv namespace create OAUTH_KV` and `npx wrangler kv namespace create CACHE`, and paste each printed `id` into the matching line in `wrangler.jsonc`.)
+
+Now set `MCP_RESOURCE` in `wrangler.jsonc` to that address **plus `/mcp`**:
+
+```jsonc
+"MCP_RESOURCE": "https://zotero-mcp.<your-subdomain>.workers.dev/mcp",
+```
+
+### 5. Create a GitHub OAuth App (for sign-in)
+
+1. Go to [github.com/settings/developers](https://github.com/settings/developers) → **OAuth Apps** → **New OAuth App**.
+2. Fill in:
+   - **Application name:** `Zotero MCP` (anything)
+   - **Homepage URL:** `https://zotero-mcp.<your-subdomain>.workers.dev`
+   - **Authorization callback URL:** `https://zotero-mcp.<your-subdomain>.workers.dev/callback`
+3. Click **Register application**. Copy the **Client ID**. Click **Generate a new client secret** and copy it.
+
+The app only asks GitHub for your public profile (to learn your username). It gets no access to your repositories.
+
+### 6. Store the secrets
+
+Each command asks you to paste a value. Secrets are stored encrypted by Cloudflare and never appear in files.
+
+```powershell
+npx wrangler secret put ZOTERO_API_KEY
+npx wrangler secret put GITHUB_CLIENT_ID
+npx wrangler secret put GITHUB_CLIENT_SECRET
+```
+
+### 7. Deploy again
+
+```powershell
+npx wrangler deploy
+```
+
+Opening your server's address in a browser should show a short "Zotero MCP server" page.
+
+### 8. Connect Claude
+
+- **claude.ai (web) and the phone apps:** In claude.ai, open *Settings → Connectors → Add custom connector*. Enter a name and the URL `https://zotero-mcp.<your-subdomain>.workers.dev/mcp`, then click **Connect**. A page asks whether to allow Claude; click **Allow**, then sign in with GitHub. Connectors you add on the web also appear in the Claude phone apps.
+- **Claude Desktop:** same steps under *Settings → Connectors*.
+- **Claude Code:**
+
+  ```powershell
+  claude mcp add --transport http zotero https://zotero-mcp.<your-subdomain>.workers.dev/mcp
+  ```
+
+  then run `/mcp` inside Claude Code to sign in.
+
+Try: *"Search my Zotero library for papers on attention mechanisms and summarise the methods section of the most recent one."*
+
+## Optional settings
+
+All in `packages\mcp-server\wrangler.jsonc` under `vars`; run `npx wrangler deploy` after changing them.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `ENABLE_WRITES` | `"false"` | `"true"` adds `save_item`, `create_note` and `update_item`. Needs *Allow write access* on the Zotero key. |
+| `ENABLE_CRON_INDEXING` | `"true"` | Hourly indexing of new PDFs. |
+| `INDEX_PER_RUN` | `"5"` | PDFs indexed per hourly run (max 20). |
+| `MAX_PDF_MB` | `"30"` | Largest PDF the server will download. |
+| `ALLOWED_GITHUB_USERS` | — | Comma-separated GitHub usernames. Removing a name locks that account out on its next request. |
+
+- **PDFs in WebDAV on R2:** set up [packages/webdav](packages/webdav/README.md), then uncomment the `r2_buckets` line (binding `ZOTERO_FILES`). The server checks R2 first and falls back to Zotero Storage, so mixed setups work.
+- **Workers AI fallback extractor:** uncomment the `"ai"` line.
+
+## Security
+
+- **Only you can sign in.** Sign-in goes through GitHub and only usernames in `ALLOWED_GITHUB_USERS` get through; the list is checked again on every request. Every app that connects must first be approved on a consent page showing where access will be sent.
+- **No tokens in URLs.** Claude gets short-lived OAuth tokens (1 hour, refreshed automatically) bound to your server's address.
+- **Secrets** live only in Cloudflare's encrypted secret store (`wrangler secret put`). `.dev.vars` (local testing) is git-ignored. Never commit keys.
+- The server **never logs** API keys, tokens or file contents.
+- **Read-only unless you opt in**, and no delete tools at all.
+- Your Zotero API key can do whatever its permissions allow. Use a dedicated key for this server, and revoke it at zotero.org/settings/keys if you stop using it.
+
+## Development
+
+```powershell
+npm install
+npm test           # unit tests (Zotero API mocked)
+npm run lint
+npm run typecheck
+```
+
+Local server: copy `packages\mcp-server\.dev.vars.example` to `.dev.vars`, fill in values (use a GitHub OAuth App whose callback is `http://localhost:8787/callback`), then:
+
+```powershell
+cd packages\mcp-server
+npx wrangler dev
+npx @modelcontextprotocol/inspector   # connect to http://localhost:8787/mcp
+```
+
+Design notes:
+
+- MCP over Streamable HTTP via `createMcpHandler` (Cloudflare `agents`) with MCP SDK v2 (`@modelcontextprotocol/server`). Stateless: no Durable Objects.
+- OAuth 2.1 via [`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider), with its consent-page and upstream sign-in helpers (per-client consent before the GitHub redirect, browser-bound state, PKCE).
+- Repository layout: `packages/mcp-server` (the MCP server), `packages/webdav` (optional WebDAV server).
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Browser shows "Setup needed: set MCP_RESOURCE…" | Step 4: set `MCP_RESOURCE` to your address + `/mcp` and deploy again. |
+| "Not allowed" after GitHub sign-in | Your GitHub username isn't in `ALLOWED_GITHUB_USERS` (not case-sensitive). |
+| "GitHub sign-in failed" | Check the GitHub secrets and that the OAuth App's callback URL ends in `/callback`. |
+| Tools say "Forbidden: the Zotero API key lacks permission" | Recreate the key with the permissions in step 2. |
+| "File not found in Zotero Storage" | The file hasn't synced from Zotero desktop yet, it's a linked file, or it lives in WebDAV and `ZOTERO_FILES` isn't configured. |
+| PDF tools time out or fail on the Free plan | Upgrade to Workers Paid. |
+
+Live logs: `npx wrangler tail` in `packages\mcp-server`.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). `packages/webdav` includes code from [abersheeran/r2-webdav](https://github.com/abersheeran/r2-webdav) (Apache-2.0); see its [NOTICE](packages/webdav/NOTICE).
