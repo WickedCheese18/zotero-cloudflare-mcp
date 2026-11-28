@@ -26,7 +26,9 @@ button{font:inherit;padding:.5rem 1.1rem;margin-right:.5rem;cursor:pointer}
 
 function page(title: string, body: string, status = 200, headers = new Headers()): Response {
   headers.set("Content-Type", "text/html; charset=utf-8");
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+  // No form-action directive: browsers apply it to the redirect after the form is
+  // submitted, which blocks Allow (redirect to GitHub) and Deny (redirect to the client).
+  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Cache-Control", "no-store");
   return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title>${STYLE}${body}`, {
