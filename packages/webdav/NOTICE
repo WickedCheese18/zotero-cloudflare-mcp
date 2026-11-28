@@ -18,6 +18,9 @@ Changes made in this repository (in new files, not in upstream code):
     deletes every object in the bucket);
   * requires COPY/MOVE destinations to be inside /zotero/ on the same host;
   * rejects ambiguous paths (encoded slashes, backslashes, "." and "..");
-  * refuses PROPFIND with "Depth: infinity".
+  * refuses PROPFIND with "Depth: infinity";
+  * checks the login itself (ignoring surrounding whitespace, accepting UTF-8 or
+    Latin-1 encoded credentials) and logs the reason for refusals without the
+    password; upstream then receives fixed internal credentials.
 - package.json pins @xmldom/xmldom to ^0.8.15 (security fixes within 0.8.x).
 - Tests in test/.
