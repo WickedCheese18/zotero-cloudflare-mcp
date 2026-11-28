@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { authHandler } from "../src/auth/github.js";
+import { createHash } from "node:crypto";
+import { authHandler, CONSENT_SCRIPT, CONSENT_SCRIPT_HASH } from "../src/auth/github.js";
 import type { Env } from "../src/env.js";
 
 const consent = {
@@ -34,7 +35,15 @@ describe("consent page", () => {
   it("escapes the client's self-chosen name", async () => {
     const res = await authHandler.fetch!(new Request("https://mcp.example/authorize") as never, env(), {} as ExecutionContext);
     const html = await res.text();
-    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<script>alert(1)");
     expect(html).toContain("&#60;script&#62;");
+  });
+
+  it("allows only the consent script, by an up-to-date hash", async () => {
+    const res = await authHandler.fetch!(new Request("https://mcp.example/authorize") as never, env(), {} as ExecutionContext);
+    const html = await res.text();
+    expect(CONSENT_SCRIPT_HASH).toBe(`sha256-${createHash("sha256").update(CONSENT_SCRIPT).digest("base64")}`);
+    expect(res.headers.get("Content-Security-Policy")).toContain(`script-src '${CONSENT_SCRIPT_HASH}'`);
+    expect(html).toContain(`<script>${CONSENT_SCRIPT}</script>`);
   });
 });
