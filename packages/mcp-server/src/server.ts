@@ -1,10 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import type { z } from "zod";
+import { z } from "zod";
 import { flag, type Env } from "./env.js";
 import type { PipelineDeps } from "./pdf/fulltext.js";
 import * as attach from "./tools/attach.js";
 import * as fulltext from "./tools/fulltext.js";
 import * as importTool from "./tools/import.js";
+import * as upload from "./tools/upload.js";
+import * as openaccess from "./tools/openaccess.js";
+import { listSafetyRefusals } from "./files/setaside.js";
+import { requestOrigin, signedInLogin } from "./request-context.js";
 import * as read from "./tools/read.js";
 import * as write from "./tools/write.js";
 import { ZoteroClient } from "./zotero/client.js";
@@ -20,6 +24,8 @@ export function pipelineDeps(env: Env, zot: ZoteroClient): PipelineDeps {
   const mb = Number(env.MAX_PDF_MB ?? "30");
   return {
     zot,
+    quarantine: env.UNVERIFIED_FILES,
+    requestedBy: signedInLogin(),
     cache: env.CACHE,
     files: env.ZOTERO_FILES,
     ai: env.AI,
@@ -123,7 +129,32 @@ export function createServer(env: Env): McpServer {
     async (a) => text(await fulltext.getItemFulltext(pipelineDeps(env, zot), a)),
   );
 
+  tool(
+    "list_safety_refusals",
+    "List files refused for safety reasons (risky PDF features, macros, programs in archives, DDE, XML entities), newest first, from the permanent safety log. Returns when, the item, file or link, the detected type and the exact reason.",
+    z.object({
+      limit: z.number().int().min(1).max(200).default(50),
+      since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Only refusals on or after this date (YYYY-MM-DD)"),
+    }),
+    READ_ONLY,
+    async (a) => json({ refusals: await listSafetyRefusals(env.UNVERIFIED_FILES, a) }),
+  );
+
   if (flag(env.ENABLE_WRITES)) {
+    tool(
+      "attach_open_access_pdf",
+      "Find and attach an open-access PDF for an item, trying in order: a given URL, PMC's open-access dataset, Europe PMC, Unpaywall (if configured), OpenAlex, Semantic Scholar. Each candidate gets the same checks as attach_pdf_from_url. Returns the attachment, or every attempt with its outcome (including HTTP status on refusals).",
+      openaccess.attachOpenAccessSchema,
+      { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      async (a) => json(await openaccess.attachOpenAccessPdf(pipelineDeps(env, zot), a, { unpaywallEmail: (env.UNPAYWALL_EMAIL ?? "").trim() || undefined })),
+    );
+    tool(
+      "create_upload_links",
+      "Get single-use upload links (1 hour) for up to 50 files, each tied to a Zotero item: full texts (PDF, JATS XML, HTML) or supplements (PDF, XML, HTML, CSV, XLSX, DOCX, ZIP). Send each file with `curl --fail-with-body -T <file> <url>`; the file never passes through the conversation. Each upload is safety-checked and verified against its item before it is attached; unsafe files are refused (and logged), unverifiable ones are set aside for review. Needs each file's size and SHA-256.",
+      upload.createUploadLinksSchema,
+      { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      async (a) => json(await upload.createUploadLinks(zot, env, a, { origin: requestOrigin() || (env.MCP_RESOURCE ?? "").replace(/\/mcp$/, ""), requestedBy: signedInLogin() })),
+    );
     const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
     tool(
       "save_item",

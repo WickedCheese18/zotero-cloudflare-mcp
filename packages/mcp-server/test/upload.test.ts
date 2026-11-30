@@ -1,0 +1,229 @@
+import { strToU8, unzipSync, zipSync } from "fflate";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { detectKind, inspect, Refused, sanitizeHtml } from "../src/files/inspect.js";
+import { itemIds, jatsSupplementNames, verifyFulltext, verifySupplement } from "../src/files/verify.js";
+import { crc32, listZip, readEntry, storedZipParts, concat } from "../src/files/zip.js";
+import { findCandidates, pmcDatasetPdf } from "../src/tools/openaccess.js";
+import { createUploadLinks, handleUpload } from "../src/tools/upload.js";
+import type { ItemData } from "../src/zotero/types.js";
+import { fakeZotero, item, memoryKV, type Call } from "./helpers.js";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+const fixture = (name: string) => new Uint8Array(readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url).href)));
+
+const ITEM = {
+  key: "ITEM0001",
+  version: 1,
+  itemType: "journalArticle",
+  title: "Neural Retrieval for Citation Graphs",
+  creators: [{ creatorType: "author", firstName: "Jane", lastName: "Okafor" }],
+  DOI: "10.1234/example.5678",
+  extra: "PMID: 31234567\nPMCID: PMC7654321",
+} as ItemData;
+const ids = itemIds(ITEM);
+
+const jats = (doi: string, supp = "") =>
+  enc(`<?xml version="1.0"?><article><front><article-meta><article-id pub-id-type="doi">${doi}</article-id><title-group><article-title>Neural Retrieval for Citation Graphs</article-title></title-group></article-meta></front><body><p>Text.</p>${supp}</body><back><ref-list><ref><pub-id pub-id-type="doi">10.9999/other</pub-id></ref></ref-list></back></article>`);
+const docx = (text: string, extra: Record<string, Uint8Array> = {}) =>
+  zipSync({
+    "[Content_Types].xml": strToU8('<Types><Default Extension="xml" ContentType="application/xml"/></Types>'),
+    "word/document.xml": strToU8(`<w:document><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`),
+    ...extra,
+  });
+
+describe("zip helpers", () => {
+  it("lists and reads entries, and writes a valid stored zip", () => {
+    const z = zipSync({ "a.txt": strToU8("hello"), "dir/b.csv": strToU8("x,y") });
+    const entries = listZip(z);
+    expect(entries.map((e) => e.name).sort()).toEqual(["a.txt", "dir/b.csv"]);
+    expect(new TextDecoder().decode(readEntry(z, entries.find((e) => e.name === "a.txt")!))).toBe("hello");
+    const data = strToU8("stored content");
+    const out = concat(storedZipParts("file.pdf", data).parts);
+    expect(unzipSync(out)["file.pdf"]).toEqual(data);
+    expect(crc32(strToU8("123456789"))).toBe(0xcbf43926);
+  });
+});
+
+describe("inspect: type detection and safety rules", () => {
+  it("detects types by content", () => {
+    expect(detectKind(fixture("paper.pdf"), "x.bin")).toBe("pdf");
+    expect(detectKind(jats("10.1/x"), "a.nxml")).toBe("xml");
+    expect(detectKind(enc("<!doctype html><html></html>"), "a.html")).toBe("html");
+    expect(detectKind(enc("a,b\n1,2"), "t.csv")).toBe("csv");
+    expect(detectKind(docx("hi"), "t.docx")).toBe("docx");
+    expect(detectKind(zipSync({ "a.csv": strToU8("1") }), "s.zip")).toBe("zip");
+    expect(() => detectKind(new Uint8Array([0, 1, 2, 3]), "x.bin")).toThrow(/not accepted/);
+    expect(() => detectKind(enc("plain"), "notes.txt")).toThrow(/not on the accepted list/);
+  });
+
+  it.each([
+    ["macro document", () => inspect(docx("x", { "word/vbaProject.bin": strToU8("VBA") }), "a.docx"), /macros/],
+    ["macro-enabled type", () => inspect(zipSync({ "[Content_Types].xml": strToU8("application/vnd.ms-word.document.macroEnabled.main+xml"), "word/document.xml": strToU8("<w:t>x</w:t>") }), "a.docx"), /macro-enabled/],
+    ["embedded program", () => inspect(docx("x", { "word/embeddings/oleObject1.bin": strToU8("x") }), "a.docx"), /embedded program/],
+    ["DDE field", () => inspect(zipSync({ "[Content_Types].xml": strToU8("x"), "word/document.xml": strToU8('<w:instrText> DDEAUTO c:\\\\windows\\\\cmd.exe "/k calc"</w:instrText>') }), "a.docx"), /DDE/],
+    ["program in zip", () => inspect(zipSync({ "data.csv": strToU8("1"), "run.exe": strToU8("MZ") }), "s.zip"), /program/],
+    ["nested archive", () => inspect(zipSync({ "inner.zip": zipSync({ "a.txt": strToU8("x") }) }), "s.zip"), /another archive/],
+    ["macro xlsm in zip", () => inspect(zipSync({ "t.xlsm": strToU8("x") }), "s.zip"), /macro/],
+    ["XML entities", () => inspect(enc('<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><article/>'), "a.xml"), /entities/],
+    ["CSV DDE", () => inspect(enc('a,b\n=cmd|" /C calc"!A0,2'), "t.csv"), /DDE/],
+  ])("refuses: %s", (_name, run, re) => {
+    expect(run).toThrow(Refused);
+    expect(run).toThrow(re);
+  });
+
+  it("accepts a plain docx and extracts its text", () => {
+    expect(inspect(docx("Supplementary Table S1 for doi 10.1234/example.5678"), "s1.docx").text).toContain("10.1234/example.5678");
+  });
+
+  it("strips scripts, frames, handlers and javascript: links from HTML", () => {
+    const { html, removed } = sanitizeHtml(
+      '<html><head><script>alert(1)</script><meta http-equiv="refresh" content="0;url=x"></head><body onload="x()"><a href="javascript:evil()">a</a><iframe src="x"></iframe><p>Text</p></body></html>',
+    );
+    expect(html).not.toMatch(/script|onload|iframe|refresh|javascript:/i);
+    expect(html).toContain("<p>Text</p>");
+    expect(removed).toBe(5);
+  });
+});
+
+describe("verification", () => {
+  it("full text XML: matches by the JATS article-id, ignoring cited references", () => {
+    expect(verifyFulltext(inspect(jats("10.1234/EXAMPLE.5678"), "a.xml"), ITEM, ids)).toMatchObject({ ok: true, method: "JATS article-id 10.1234/example.5678" });
+    const other = verifyFulltext(inspect(jats("10.9999/other"), "a.xml"), { ...ITEM, title: "Something unrelated entirely here" }, ids);
+    expect(other.ok).toBe(false);
+    expect(other.checks.join()).toMatch(/different article/);
+  });
+
+  it("full text HTML: matches by citation_doi", () => {
+    const html = enc('<html><head><meta name="citation_doi" content="10.1234/example.5678"></head><body>x</body></html>');
+    expect(verifyFulltext(inspect(html, "a.html"), ITEM, ids, new TextDecoder().decode(html)).ok).toBe(true);
+  });
+
+  it("supplements: (a) listed in the official JATS record", async () => {
+    const record = new TextDecoder().decode(jats("10.1234/example.5678", '<supplementary-material><media xlink:href="Table_S1.xlsx"/></supplementary-material>'));
+    expect(jatsSupplementNames(record)).toEqual(["table_s1.xlsx"]);
+    const fetchImpl = (async (u: string) => (String(u).includes("PMC7654321/fullTextXML") ? new Response(record) : new Response("", { status: 404 }))) as unknown as typeof fetch;
+    const v = await verifySupplement(inspect(enc("a,b\n1,2"), "x.csv"), "Table_S1.xlsx", ITEM, ids, { fetch: fetchImpl });
+    expect(v).toMatchObject({ ok: true, method: "listed as a supplement in PMC7654321's official record" });
+  });
+
+  it("supplements: (b) identifier inside, (c) identifier in the filename, else refused with the checks", async () => {
+    const noRecord = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    expect((await verifySupplement(inspect(docx("Data for doi:10.1234/example.5678"), "s.docx"), "s.docx", ITEM, ids, { fetch: noRecord })).method).toMatch(/DOI/);
+    expect((await verifySupplement(inspect(enc("a,b\n1,2"), "x.csv"), "PMC7654321_S2.csv", ITEM, ids, { fetch: noRecord })).method).toMatch(/filename contains PMC7654321/);
+    const fail = await verifySupplement(inspect(enc("a,b\n1,2"), "x.csv"), "table2.csv", ITEM, ids, { fetch: noRecord });
+    expect(fail.ok).toBe(false);
+    expect(fail.checks).toHaveLength(3);
+  });
+});
+
+describe("upload links end to end", () => {
+  function world() {
+    const kv = memoryKV();
+    const r2 = new Map<string, unknown>();
+    const quarantine = new Map<string, unknown>();
+    const bucket = (m: Map<string, unknown>) =>
+      ({
+        put: async (k: string, v: unknown, o?: { customMetadata?: Record<string, string> }) => void m.set(k, { v, meta: o?.customMetadata }),
+        get: async (k: string) => (m.has(k) ? { text: async () => String((m.get(k) as { v: unknown }).v), json: async () => JSON.parse(String((m.get(k) as { v: unknown }).v)) } : null),
+        head: async (k: string) => (m.has(k) ? { customMetadata: (m.get(k) as { meta?: Record<string, string> }).meta } : null),
+        delete: async () => {},
+        list: async () => ({ objects: [...m.keys()].map((key) => ({ key })), truncated: false }),
+      }) as unknown as R2Bucket;
+    let n = 0;
+    const children: unknown[] = [];
+    const { zot } = fakeZotero({
+      "GET /items/ITEM0001": item("ITEM0001", ITEM),
+      "GET /items/ITEM0001/children": () => Response.json(children),
+      "POST /items": (c: Call) => {
+        const att = JSON.parse(c.body!)[0];
+        const created = item(`ATT0000${++n}`, att);
+        children.push(created);
+        return Response.json({ successful: { "0": created } });
+      },
+      "PUT /items/ATT00001/fulltext": () => new Response(null, { status: 204 }),
+      "PUT /items/ATT00002/fulltext": () => new Response(null, { status: 204 }),
+    });
+    const env = { CACHE: kv, ZOTERO_FILES: bucket(r2), UNVERIFIED_FILES: bucket(quarantine), MAX_UPLOAD_MB: "60" };
+    const noRecord = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    const link = async (bytes: Uint8Array, filename: string, kind: "fulltext" | "supplement") => {
+      const res = await createUploadLinks(zot, env, { files: [{ key: "ITEM0001", filename, size: bytes.length, sha256: sha(bytes), kind }] }, { origin: "https://mcp.example", requestedBy: "owner" });
+      return (res.links[0] as { url: string }).url;
+    };
+    const send = async (url: string, bytes: Uint8Array) => {
+      const res = await handleUpload(new Request(url, { method: "PUT", body: bytes }), { zot, env, fetch: noRecord });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    return { r2, quarantine, link, send };
+  }
+
+  it("attaches a verified full text, then refuses a reused link and dedupes a re-upload", async () => {
+    const w = world();
+    const xml = jats("10.1234/example.5678");
+    const url = await w.link(xml, "article.xml", "fulltext");
+    const first = await w.send(url, xml);
+    expect(first).toMatchObject({ status: 201, body: { status: "attached", attachmentKey: "ATT00001", storedIn: "webdav-r2", fullTextIndexed: true } });
+    expect(w.r2.has("zotero/ATT00001.zip")).toBe(true);
+    expect((await w.send(url, xml)).status).toBe(404); // single use
+    const again = await w.send(await w.link(xml, "article.xml", "fulltext"), xml);
+    expect(again.body).toMatchObject({ status: "already-attached", attachmentKey: "ATT00001" });
+  });
+
+  it("refuses a file that does not match the link", async () => {
+    const w = world();
+    const url = await w.link(enc("a,b"), "t.csv", "supplement");
+    expect((await w.send(url, enc("x,y"))).body).toMatchObject({ status: "refused", reason: expect.stringMatching(/SHA-256/) });
+  });
+
+  it("refuses unsafe files and keeps a permanent safety record (not the file)", async () => {
+    const w = world();
+    const bad = docx("x", { "word/vbaProject.bin": strToU8("VBA") });
+    const res = await w.send(await w.link(bad, "s1.docx", "supplement"), bad);
+    expect(res.body).toMatchObject({ status: "refused", safety: true });
+    const logs = [...w.quarantine.keys()].filter((k) => k.startsWith("safety-log/"));
+    expect(logs).toHaveLength(1);
+    const rec = JSON.parse(String((w.quarantine.get(logs[0]!) as { v: unknown }).v));
+    expect(rec).toMatchObject({ source: "upload", itemKey: "ITEM0001", filename: "s1.docx", requestedBy: "owner", reason: expect.stringMatching(/macros/) });
+    expect([...w.quarantine.keys()].some((k) => k.startsWith("ITEM0001/"))).toBe(false);
+
+    const risky = fixture("risky-openaction-js.pdf");
+    const r2 = await w.send(await w.link(risky, "s2.pdf", "supplement"), risky);
+    expect(r2.body).toMatchObject({ status: "refused", safety: true, reason: expect.stringMatching(/JavaScript/) });
+  });
+
+  it("sets aside safe but unverified supplements in the separate bucket", async () => {
+    const w = world();
+    const csv = enc("a,b\n1,2");
+    const res = await w.send(await w.link(csv, "table2.csv", "supplement"), csv);
+    expect(res.body).toMatchObject({ status: "set-aside-unverified", location: "ITEM0001/table2.csv" });
+    expect(w.quarantine.has("ITEM0001/table2.csv")).toBe(true);
+    expect(w.quarantine.has("ITEM0001/table2.csv.json")).toBe(true);
+    expect([...w.r2.keys()]).toEqual([]); // never in the Zotero bucket
+  });
+});
+
+describe("open-access sources", () => {
+  it("picks the newest PDF in PMC's open-access dataset", async () => {
+    const f = (async () => new Response("<ListBucketResult><Key>PMC1.1/PMC1.1.pdf</Key><Key>PMC1.2/PMC1.2.pdf</Key><Key>PMC1.2/PMC1.2.json</Key></ListBucketResult>")) as unknown as typeof fetch;
+    expect(await pmcDatasetPdf(f, "PMC1")).toBe("https://pmc-oa-opendata.s3.amazonaws.com/PMC1.2/PMC1.2.pdf");
+  });
+
+  it("orders candidates: given, PMC, Europe PMC, Unpaywall, OpenAlex, Semantic Scholar; de-duplicated", async () => {
+    const f = (async (u: string) => {
+      const url = String(u);
+      if (url.includes("europepmc")) return Response.json({ resultList: { result: [{ pmcid: "PMC7654321", fullTextUrlList: { fullTextUrl: [{ availability: "Open access", documentStyle: "pdf", url: "https://europepmc.org/a?pdf=render" }] } }] } });
+      if (url.includes("pmc-oa-opendata")) return new Response("<Key>PMC7654321.1/PMC7654321.1.pdf</Key>");
+      if (url.includes("unpaywall")) return Response.json({ best_oa_location: { url_for_pdf: "https://pub.example/p.pdf" }, oa_locations: [] });
+      if (url.includes("openalex")) return Response.json({ best_oa_location: { pdf_url: "https://pub.example/p.pdf" }, locations: [{ pdf_url: "https://repo.example/r.pdf", version: "acceptedVersion" }] });
+      if (url.includes("semanticscholar")) return Response.json({ openAccessPdf: { url: "https://s2.example/s.pdf" } });
+      return new Response("", { status: 404 });
+    }) as unknown as typeof fetch;
+    const { candidates } = await findCandidates(item("ITEM0001", ITEM), { fetch: f, unpaywallEmail: "me@example.org" }, "https://given.example/g.pdf");
+    expect(candidates.map((c) => c.source)).toEqual(["given URL", "PMC open-access dataset", "Europe PMC", "Unpaywall", "OpenAlex", "Semantic Scholar"]);
+    const { notes } = await findCandidates(item("ITEM0001", ITEM), { fetch: f });
+    expect(notes.join()).toMatch(/Unpaywall skipped/);
+  });
+});

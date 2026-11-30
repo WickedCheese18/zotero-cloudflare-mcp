@@ -10,6 +10,10 @@ export const PAGE_BREAK = "\f";
 
 export interface PipelineDeps {
   zot: ZoteroClient;
+  /** Separate bucket for set-aside files and the safety log (never the Zotero bucket). */
+  quarantine?: R2Bucket;
+  /** GitHub login of the signed-in user, for the safety log. */
+  requestedBy?: string;
   cache?: KVNamespace;
   files?: R2Bucket;
   ai?: Ai;

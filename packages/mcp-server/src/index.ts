@@ -4,7 +4,9 @@ import { env as workerEnv } from "cloudflare:workers";
 import { authHandler } from "./auth/github.js";
 import { runIndexing } from "./cron.js";
 import { isAllowed, type Env, type Props } from "./env.js";
-import { createServer } from "./server.js";
+import { createServer, makeClient } from "./server.js";
+import { setRequestOrigin } from "./request-context.js";
+import { handleUpload } from "./tools/upload.js";
 
 const mcpHandler = createMcpHandler(() => createServer(workerEnv as unknown as Env), { route: "/mcp" });
 
@@ -53,7 +55,13 @@ function getProvider(resource: string): OAuthProvider<Env> {
 }
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    // Upload links carry their own single-use token; they are not OAuth-protected API calls.
+    if (url.pathname.startsWith("/upload/")) {
+      return handleUpload(request, { zot: makeClient(env), env });
+    }
+    setRequestOrigin(url.origin);
     let p: OAuthProvider<Env>;
     try {
       p = getProvider(resourceFor(env, request.url));

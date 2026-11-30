@@ -30,6 +30,9 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 | `create_note` \* | Adds a note to an item, or a standalone note. |
 | `update_item` \* | Adds/removes tags, adds/removes collections, edits fields. Never replaces the whole tag or collection list; refuses if the item changed in the meantime. |
 | `attach_pdf_from_url` \* | Downloads a PDF and attaches it to an existing item, after automatic safety and match checks (see [Attaching PDFs](#attaching-pdfs-from-a-link)). |
+| `attach_open_access_pdf` \* | Finds and attaches an open-access PDF, trying in order: a given link, PMC's open-access dataset, Europe PMC, Unpaywall (if `UNPAYWALL_EMAIL` is set), OpenAlex, Semantic Scholar. Same checks; reports every attempt. |
+| `create_upload_links` \* | Single-use upload links for files you have locally (full texts and supplements), sent with `curl -T`. See [Uploading files](#uploading-files). |
+| `list_safety_refusals` | The permanent log of files refused for safety reasons. |
 
 \* Only when `ENABLE_WRITES` is `"true"`.
 
@@ -78,6 +81,17 @@ When Claude asks for an item's text:
 There is deliberately no "attach anyway" switch: if Claude could set it, a malicious web page could talk Claude into setting it. For the rare refused file you trust, attach it yourself in Zotero.
 
 The file goes to **one** place: your WebDAV bucket if `ZOTERO_FILES` is configured, otherwise Zotero Storage, which should match the file-sync setting in your Zotero apps. Its text is indexed straight away. If the upload fails partway, the server removes the empty attachment it just created, the only case where it deletes anything, so you aren't left with a broken attachment.
+
+## Uploading files
+
+For full texts and supplements you already have (for example in a repository), `create_upload_links` returns a single-use link (valid 1 hour) per file. Send the file with `curl --fail-with-body -T <file> <link>`; the file never passes through the conversation. Each upload is:
+
+1. **Checked against the link:** size and SHA-256 must match.
+2. **Typed and safety-checked:** accepted are PDF, XML (JATS), HTML, CSV, XLSX, DOCX and ZIP. Refused: macro-enabled Office files, Office files with embedded programs, ActiveX or DDE fields, ZIPs containing programs, scripts or nested archives, XML with entity declarations, CSVs with command-running formulas, and PDFs with the risky features above. HTML is stored with scripts, frames and event handlers removed. Maximum 60 MB (`MAX_UPLOAD_MB`).
+3. **Verified against its item.** Full texts: the DOI/PMID/PMCID inside the XML or HTML, or the PDF check. Supplements, strongest first: listed in the article's official record (Europe PMC, by PMCID); the item's DOI, PMID, PMCID or title appears inside the file; the filename contains the PMCID, PMID or DOI suffix.
+4. **Attached** in the Zotero bucket, with its text indexed for search. Re-uploading the same file returns the existing attachment.
+
+Files refused for safety reasons are **not kept**, but each refusal is recorded permanently (date, item, filename, size, SHA-256, reason, who asked) in the separate `zotero-unverified` bucket under `safety-log/`; `list_safety_refusals` shows them. Files that are safe but **can't be verified** are not attached; they're kept for your review in the same separate bucket as `<item key>/<filename>`, with a `.json` note listing the checks. That bucket is never mixed with Zotero's.
 
 ## Before you start
 
@@ -166,10 +180,12 @@ Add these as **Text** variables under your Worker's **Settings → Variables and
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ENABLE_WRITES` | `false` | `true` adds `save_item`, `import_by_doi`, `create_note`, `update_item` and `attach_pdf_from_url`. Needs *Allow write access* on the Zotero key. |
+| `ENABLE_WRITES` | `false` | `true` adds the write tools: `save_item`, `import_by_doi`, `create_note`, `update_item`, `attach_pdf_from_url`, `attach_open_access_pdf` and `create_upload_links`. Needs *Allow write access* on the Zotero key. |
 | `ENABLE_CRON_INDEXING` | `true` | Hourly indexing of new PDFs. |
 | `INDEX_PER_RUN` | `5` | PDFs indexed per hourly run (max 20). |
 | `MAX_PDF_MB` | `30` | Largest PDF the server will download. |
+| `MAX_UPLOAD_MB` | `60` | Largest file accepted through an upload link (max 95). |
+| `UNPAYWALL_EMAIL` | — | Contact address Unpaywall requires; without it `attach_open_access_pdf` skips Unpaywall. Text or Secret. |
 | `MCP_RESOURCE` | your address + `/mcp` | Only needed with a custom domain that serves several hostnames. |
 
 Removing a name from `ALLOWED_GITHUB_USERS` locks that account out on its next request.

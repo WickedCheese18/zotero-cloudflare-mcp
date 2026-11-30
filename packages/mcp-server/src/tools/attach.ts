@@ -6,6 +6,7 @@ import { saveExtractedText, type PipelineDeps } from "../pdf/fulltext.js";
 import { matchReference } from "../pdf/match.js";
 import { describeRisks, latin1, pdfjsScan, rawScan, type PdfDocLike } from "../pdf/safety.js";
 import { md5hex, storeAttachment } from "../pdf/upload.js";
+import { logSafetyRefusal } from "../files/setaside.js";
 import { isPdfAttachment } from "../zotero/format.js";
 import type { Item, ItemData } from "../zotero/types.js";
 
@@ -121,6 +122,33 @@ export async function findSameAttachment(
   return null;
 }
 
+/** A PDF refused for safety reasons (risky features). */
+export class PdfRisk extends Error {}
+
+export async function sha256hex(bytes: Uint8Array): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Both safety layers plus page text, from one PDF.js parse. Throws PdfRisk for risky
+ * features, AttachRefused for a file that isn't a readable PDF.
+ */
+export async function analyzePdf(bytes: Uint8Array): Promise<{ pages: string[]; totalPages: number }> {
+  const risks = rawScan(bytes);
+  // PDF.js may take ownership of the buffer, so give it a copy.
+  const doc = await getDocumentProxy(bytes.slice()).catch(() => null);
+  if (!doc) throw new AttachRefused("Refused: the file starts like a PDF but could not be opened as one (damaged or not a real PDF)");
+  try {
+    risks.push(...(await pdfjsScan(doc as unknown as PdfDocLike)));
+    if (risks.length) throw new PdfRisk(describeRisks(risks));
+    const ex = await extractText(doc, { mergePages: false });
+    return { pages: ex.text.map(cleanPage), totalPages: ex.totalPages };
+  } finally {
+    await (doc as { destroy?: () => Promise<void> }).destroy?.().catch(() => {});
+  }
+}
+
 export async function attachPdfFromUrl(deps: PipelineDeps, args: z.infer<typeof attachPdfSchema>) {
   const { data: parent } = await deps.zot.get<Item>(`/items/${args.key}`);
   const p: ItemData = parent.data;
@@ -131,22 +159,26 @@ export async function attachPdfFromUrl(deps: PipelineDeps, args: z.infer<typeof 
   const url = checkUrl(args.url);
   const bytes = await download(url, deps.maxBytes);
 
-  // Safety layer 1: raw structure.
-  const risks = rawScan(bytes);
-
-  // Safety layer 2 + text, from one PDF.js parse. PDF.js may take ownership of the buffer, so give it a copy.
   let pages: string[];
   let totalPages: number;
-  const doc = await getDocumentProxy(bytes.slice()).catch(() => null);
-  if (!doc) throw new AttachRefused("Refused: the file starts like a PDF but could not be opened as one (damaged or not a real PDF)");
   try {
-    risks.push(...(await pdfjsScan(doc as unknown as PdfDocLike)));
-    if (risks.length) throw new AttachRefused(describeRisks(risks));
-    const ex = await extractText(doc, { mergePages: false });
-    pages = ex.text.map(cleanPage);
-    totalPages = ex.totalPages;
-  } finally {
-    await (doc as { destroy?: () => Promise<void> }).destroy?.().catch(() => {});
+    ({ pages, totalPages } = await analyzePdf(bytes));
+  } catch (err) {
+    if (err instanceof PdfRisk) {
+      await logSafetyRefusal(deps.quarantine, {
+        at: new Date().toISOString(),
+        source: "url",
+        itemKey: args.key,
+        url: url.toString(),
+        size: bytes.length,
+        sha256: await sha256hex(bytes),
+        detectedType: "pdf",
+        reason: err.message,
+        requestedBy: deps.requestedBy,
+      });
+      throw new AttachRefused(err.message);
+    }
+    throw err;
   }
 
   // Does it match the reference?
