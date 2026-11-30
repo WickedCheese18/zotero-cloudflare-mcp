@@ -84,9 +84,10 @@ describe("CSL -> Zotero (real records, real Zotero templates)", () => {
 });
 
 describe("import_by_doi", () => {
-  function setup(existing: unknown[] = [], lookupStatus = 200) {
+  function setup(existing: unknown[] = [], lookupStatus = 200, extraRoutes: Record<string, unknown> = {}) {
     const posted: Record<string, unknown>[] = [];
     const { zot, calls } = fakeZotero({
+      ...extraRoutes,
       "GET /items": existing,
       "GET /items/new": fixture("tpl-journalArticle.json"),
       "GET /itemTypeCreatorTypes": fixture("ctypes-journalArticle.json"),
@@ -122,7 +123,7 @@ describe("import_by_doi", () => {
 
   it("returns the existing item instead of a duplicate", async () => {
     const existing = item("OLD00001", { title: "Deep learning", DOI: "10.1038/NATURE14539" });
-    const { zot, posted, lookups, fetchImpl } = setup([existing]);
+    const { zot, posted, lookups, fetchImpl } = setup([existing], 200, { "GET /items/OLD00001": existing });
     const res = await importByDoi(zot, importByDoiSchema.parse({ identifiers: ["10.1038/nature14539"] }), { fetch: fetchImpl });
     expect(res.results[0]).toMatchObject({ status: "already-in-library", key: "OLD00001" });
     expect(lookups).toEqual([]);

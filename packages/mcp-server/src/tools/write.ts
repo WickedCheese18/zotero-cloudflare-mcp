@@ -70,7 +70,25 @@ export const saveItemSchema = z.object({
   collections: z.array(key).default([]).describe("Collection keys to add the item to"),
 });
 
+/** Longest creator name Zotero accepts; fail early with a clear message instead of a vague 400. */
+const MAX_CREATOR_NAME = 255;
+
+function checkCreators(creators: z.infer<typeof creator>[]) {
+  creators.forEach((c, i) => {
+    for (const f of ["firstName", "lastName", "name"] as const) {
+      const v = c[f];
+      if (v && v.length > MAX_CREATOR_NAME) {
+        throw new Error(
+          `creators[${i}].${f} is ${v.length} characters; Zotero allows at most ${MAX_CREATOR_NAME}. ` +
+            `Shorten it (for a consortium, use the short group name) and put the full name in the "extra" field.`,
+        );
+      }
+    }
+  });
+}
+
 export async function saveItem(zot: ZoteroClient, args: z.infer<typeof saveItemSchema>) {
+  checkCreators(args.creators);
   for (const f of Object.keys(args.fields)) {
     if (PROTECTED_FIELDS.has(f) || f === "title") throw new Error(`Set "${f}" with its own parameter, not in fields`);
   }
