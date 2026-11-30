@@ -213,7 +213,8 @@ export async function getLibraryStats(zot: ZoteroClient) {
     count("/items", { itemType: "attachment" }),
     count("/items", { itemType: "note" }),
     count("/collections"),
-    count("/tags"),
+    // /tags with only limit=1 reported 0 on a library with 31 tags; list_tags' request is reliable.
+    listTags(zot, { limit: 1, start: 0 }).then((r) => r.total),
     zot.get<Record<string, number>>("/fulltext", { since: 0 }),
   ]);
   return {

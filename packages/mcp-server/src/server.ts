@@ -134,10 +134,10 @@ export function createServer(env: Env): McpServer {
     );
     tool(
       "import_by_doi",
-      "Create Zotero items from DOIs or PubMed IDs (up to 20), with full metadata looked up from doi.org (Crossref/DataCite) or PubMed. Skips identifiers already in the library and returns the existing key instead. Optional collections and tags. Returns each identifier's outcome and new item key.",
+      "Create Zotero items from DOIs or PubMed IDs, up to 20 per call (batch them), with full metadata looked up from doi.org (Crossref/DataCite) or PubMed. Skips identifiers already in the library (checked by DOI/PMID field and extra) and returns the existing key instead; reports any metadata Zotero has no field for. Optional collections and tags. Returns each identifier's outcome and new item key.",
       importTool.importByDoiSchema,
       { ...WRITE, openWorldHint: true },
-      async (a) => json(await importTool.importByDoi(zot, a)),
+      async (a) => json(await importTool.importByDoi(zot, a, { cache: env.CACHE })),
     );
     tool(
       "create_note",

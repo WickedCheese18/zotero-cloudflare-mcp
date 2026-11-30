@@ -96,6 +96,31 @@ export function filenameFor(url: URL, title: string | undefined): string {
   return /\.pdf$/i.test(name) ? name : `${name}.pdf`;
 }
 
+/** WebDAV stores the file's MD5 in zotero/KEY.prop: <properties><mtime>…</mtime><hash>…</hash></properties> */
+async function webdavHash(bucket: R2Bucket, key: string): Promise<string | null> {
+  const obj = await bucket.get(`zotero/${key}.prop`).catch(() => null);
+  if (!obj) return null;
+  return (await obj.text()).match(/<hash>([0-9a-f]{32})<\/hash>/i)?.[1]?.toLowerCase() ?? null;
+}
+
+export async function findSameAttachment(
+  attachments: ItemData[],
+  md5: string,
+  sourceUrl: string,
+  bucket?: R2Bucket,
+): Promise<{ key: string; reason: string } | null> {
+  for (const a of attachments) {
+    if (a.md5 && a.md5.toLowerCase() === md5) return { key: a.key, reason: "same file" };
+    if (a.url && a.url === sourceUrl) return { key: a.key, reason: "same source link" };
+  }
+  if (bucket) {
+    for (const a of attachments) {
+      if (!a.md5 && (await webdavHash(bucket, a.key)) === md5) return { key: a.key, reason: "same file" };
+    }
+  }
+  return null;
+}
+
 export async function attachPdfFromUrl(deps: PipelineDeps, args: z.infer<typeof attachPdfSchema>) {
   const { data: parent } = await deps.zot.get<Item>(`/items/${args.key}`);
   const p: ItemData = parent.data;
@@ -131,11 +156,11 @@ export async function attachPdfFromUrl(deps: PipelineDeps, args: z.infer<typeof 
   const match = matchReference(pages.slice(0, 2).join("\n"), p);
   if (!match.ok) throw new AttachRefused(`Refused: ${match.reason}`);
 
-  // Already attached?
+  // Already attached? Same file (Zotero Storage md5, or the hash in the WebDAV .prop file), or same source link.
   const md5 = md5hex(bytes);
   const { data: children } = await deps.zot.get<Item[]>(`/items/${args.key}/children`, { itemType: "attachment", limit: 100 });
-  const dup = children.find((c) => isPdfAttachment(c.data) && c.data.md5 === md5);
-  if (dup) return { attached: false, existingAttachment: dup.key, note: "This exact PDF is already attached to the item" };
+  const dup = await findSameAttachment(children.map((c) => c.data).filter(isPdfAttachment), md5, url.toString(), deps.files);
+  if (dup) return { attached: false, existingAttachment: dup.key, note: `This PDF is already attached to the item (${dup.reason})` };
 
   const stored = await storeAttachment(deps.zot, deps.files, {
     parentKey: args.key,

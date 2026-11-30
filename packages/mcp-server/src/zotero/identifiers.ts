@@ -67,15 +67,47 @@ interface CslName {
 
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
-/** Strip JATS/HTML markup (Crossref abstracts and some titles carry it). */
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+  ndash: "\u2013",
+  mdash: "\u2014",
+  hellip: "\u2026",
+};
+
+/**
+ * Decode HTML/XML character references. Crossref often sends names already escaped
+ * ("Medicine &amp; Science in Sports &amp; Exercise"); doubly escaped text
+ * ("&amp;amp;") is decoded until stable, at most three rounds.
+ */
+export function decodeEntities(s: string): string {
+  let out = s;
+  for (let i = 0; i < 3; i++) {
+    const next = out.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, ref: string) => {
+      if (ref[0] === "#") {
+        const code = ref[1]?.toLowerCase() === "x" ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+      }
+      return NAMED_ENTITIES[ref.toLowerCase()] ?? m;
+    });
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/** Strip JATS/HTML markup (Crossref abstracts and some titles carry it) and decode entities. */
 export function stripMarkup(s: string): string {
-  return s
-    .replace(/<jats:title>[^<]*<\/jats:title>/gi, "")
-    .replace(/<\/(jats:)?p>/gi, "\n\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
+  return decodeEntities(
+    s
+      .replace(/<jats:title>[^<]*<\/jats:title>/gi, "")
+      .replace(/<\/(jats:)?p>/gi, "\n\n")
+      .replace(/<[^>]+>/g, ""),
+  )
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -124,10 +156,25 @@ function cslDate(csl: Csl): string | undefined {
   return csl.issued?.raw;
 }
 
-function toCreator(n: CslName, creatorType: string) {
-  if (n.family) return { creatorType, firstName: n.given ?? "", lastName: n.family };
-  const name = n.literal ?? n.name ?? n.given;
-  return name ? { creatorType, name } : null;
+/** Longest creator name Zotero stores (longer ones are rejected; seen with consortium names). */
+export const MAX_CREATOR_NAME = 255;
+
+function shorten(s: string): string {
+  return s.length > MAX_CREATOR_NAME ? s.slice(0, MAX_CREATOR_NAME - 1).trimEnd() + "\u2026" : s;
+}
+
+function toCreator(n: CslName, creatorType: string, notes: string[]) {
+  const dec = (v?: string) => (v === undefined ? undefined : decodeEntities(v).trim());
+  if (n.family) {
+    const first = dec(n.given) ?? "";
+    const last = dec(n.family)!;
+    if (first.length > MAX_CREATOR_NAME || last.length > MAX_CREATOR_NAME) notes.push(`Author name shortened (longer than ${MAX_CREATOR_NAME} characters): ${first} ${last}`);
+    return { creatorType, firstName: shorten(first), lastName: shorten(last) };
+  }
+  const name = dec(n.literal ?? n.name ?? n.given);
+  if (!name) return null;
+  if (name.length > MAX_CREATOR_NAME) notes.push(`Author name shortened (longer than ${MAX_CREATOR_NAME} characters): ${name}`);
+  return { creatorType, name: shorten(name) };
 }
 
 /** Candidate values by Zotero field name; filtered by the item type's template later. */
@@ -165,7 +212,11 @@ export function candidateFields(csl: Csl, itemType: string): Record<string, stri
     institution: itemType === "report" ? csl.publisher : undefined,
     reportNumber: itemType === "report" && csl.number !== undefined ? String(csl.number) : undefined,
   };
-  return Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined && v !== "")) as Record<string, string>;
+  return Object.fromEntries(
+    Object.entries(f)
+      .filter(([, v]) => v !== undefined && v !== "")
+      .map(([k, v]) => [k, decodeEntities(String(v)).trim()]),
+  ) as Record<string, string>;
 }
 
 export interface TypeInfo {
@@ -175,24 +226,39 @@ export interface TypeInfo {
 
 /** Fill a Zotero item using only fields valid for its type; leftovers go to "extra". */
 export function toZoteroItem(csl: Csl, info: TypeInfo, source: string): Record<string, unknown> {
+  return convert(csl, info, source).item;
+}
+
+/** A field that is the same information under another name for this type (not really dropped). */
+const ALTERNATIVES = new Set(["publicationTitle", "bookTitle", "proceedingsTitle", "websiteTitle", "publisher", "repository", "university", "institution"]);
+
+export function convert(csl: Csl, info: TypeInfo, source: string): { item: Record<string, unknown>; notStored: string[] } {
   const itemType = zoteroType(csl);
   const fields = candidateFields(csl, itemType);
   const item: Record<string, unknown> = { itemType };
   const extra: string[] = [];
+  const notStored: string[] = [];
+  const notes: string[] = [];
   for (const [k, v] of Object.entries(fields)) {
     if (info.fields.has(k)) item[k] = v;
     else if (k === "DOI" || k === "PMID" || k === "PMCID") extra.push(`${k}: ${v}`);
+    else if (!ALTERNATIVES.has(k)) notStored.push(`${k}: ${v}`);
   }
-  if (extra.length) item.extra = extra.join("\n");
+  // A container or publisher stored under none of its names is a real loss.
+  for (const group of [["publicationTitle", "bookTitle", "proceedingsTitle", "websiteTitle"], ["publisher", "repository", "university", "institution"]]) {
+    const present = group.filter((k) => fields[k] !== undefined);
+    if (present.length && !present.some((k) => info.fields.has(k))) notStored.push(`${group[0]}: ${fields[present[0]!]}`);
+  }
   if (info.fields.has("libraryCatalog")) item.libraryCatalog = source;
   if (info.fields.has("accessDate")) item.accessDate = new Date().toISOString().slice(0, 19).replace("T", " ");
-  const creators = [
-    ...(csl.author ?? []).map((n) => toCreator(n, "author")),
-    ...(csl.editor ?? []).map((n) => toCreator(n, info.creatorTypes.has("editor") ? "editor" : "contributor")),
-    ...(csl.translator ?? []).map((n) => toCreator(n, info.creatorTypes.has("translator") ? "translator" : "contributor")),
+  item.creators = [
+    ...(csl.author ?? []).map((n) => toCreator(n, "author", notes)),
+    ...(csl.editor ?? []).map((n) => toCreator(n, info.creatorTypes.has("editor") ? "editor" : "contributor", notes)),
+    ...(csl.translator ?? []).map((n) => toCreator(n, info.creatorTypes.has("translator") ? "translator" : "contributor", notes)),
   ].filter((c): c is NonNullable<typeof c> => !!c && info.creatorTypes.has(c.creatorType));
-  item.creators = creators;
-  return item;
+  extra.push(...notes);
+  if (extra.length) item.extra = extra.join("\n");
+  return { item, notStored: [...notStored, ...notes] };
 }
 
 // ---------- network ----------
