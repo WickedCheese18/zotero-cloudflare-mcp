@@ -25,7 +25,13 @@
 
   // PDFs in the WebDAV bucket (packages/webdav): read first, falling back to Zotero Storage;
   // attach_pdf_from_url stores new PDFs here. Comment out if you use Zotero Storage only.
-  "r2_buckets": [{ "binding": "ZOTERO_FILES", "bucket_name": "zotero-webdav" }],
+  "r2_buckets": [
+    { "binding": "ZOTERO_FILES", "bucket_name": "zotero-webdav" },
+    // Separate bucket, never mixed with Zotero's: uploads that passed the safety checks but
+    // could not be matched to their item (for review), and the permanent safety-refusal log.
+    // Created automatically on deploy.
+    { "binding": "UNVERIFIED_FILES", "bucket_name": "zotero-unverified" }
+  ],
 
   // Optional: Workers AI as a fallback PDF text extractor.
   // "ai": { "binding": "AI" },

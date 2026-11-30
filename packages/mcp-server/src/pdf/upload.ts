@@ -5,6 +5,7 @@
  */
 import { zipSync } from "fflate";
 import { createHash } from "node:crypto";
+import { concat, storedZipParts } from "../files/zip.js";
 import type { ZoteroClient } from "../zotero/client.js";
 import { ZoteroError } from "../zotero/client.js";
 import type { Item } from "../zotero/types.js";
@@ -16,9 +17,12 @@ export function md5hex(bytes: Uint8Array): string {
 export interface NewAttachment {
   parentKey: string;
   title: string;
-  url: string;
+  /** Source link (stored as an "imported_url" attachment); omit for uploaded files. */
+  url?: string;
   filename: string;
   bytes: Uint8Array;
+  /** Default application/pdf. */
+  contentType?: string;
 }
 
 export interface StoredAttachment {
@@ -41,10 +45,10 @@ async function createAttachmentItem(zot: ZoteroClient, a: NewAttachment): Promis
         {
           itemType: "attachment",
           parentItem: a.parentKey,
-          linkMode: "imported_url",
+          linkMode: a.url ? "imported_url" : "imported_file",
           title: a.title,
-          url: a.url,
-          contentType: "application/pdf",
+          ...(a.url ? { url: a.url } : {}),
+          contentType: a.contentType ?? "application/pdf",
           filename: a.filename,
           tags: [],
         },
@@ -113,8 +117,22 @@ export function webdavFiles(a: NewAttachment, md5: string, mtime: number) {
 }
 
 async function uploadToR2(bucket: R2Bucket, key: string, a: NewAttachment, md5: string, mtime: number): Promise<void> {
-  const { zip, prop } = webdavFiles(a, md5, mtime);
-  await bucket.put(`zotero/${key}.zip`, zip, { httpMetadata: { contentType: "application/zip" } });
+  // A "stored" (uncompressed) zip written as a stream, so large files are not copied in memory.
+  const { parts, length } = storedZipParts(a.filename, a.bytes);
+  let body: ReadableStream | Uint8Array;
+  if (typeof FixedLengthStream === "function") {
+    const { readable, writable } = new FixedLengthStream(length);
+    const writer = writable.getWriter();
+    void (async () => {
+      for (const p of parts) await writer.write(p);
+      await writer.close();
+    })();
+    body = readable;
+  } else {
+    body = concat(parts); // outside Workers (tests)
+  }
+  await bucket.put(`zotero/${key}.zip`, body, { httpMetadata: { contentType: "application/zip" } });
+  const prop = `<properties version="1"><mtime>${mtime}</mtime><hash>${md5}</hash></properties>`;
   await bucket.put(`zotero/${key}.prop`, prop, { httpMetadata: { contentType: "text/xml" } });
 }
 

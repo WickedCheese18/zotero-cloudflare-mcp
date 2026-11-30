@@ -17,7 +17,7 @@ export interface FileSource {
 }
 
 /** Read a response body into memory, refusing anything over `limit` bytes. */
-export async function readCapped(res: Response, limit: number): Promise<Uint8Array> {
+export async function readCapped(res: Pick<Response, "headers" | "body" | "arrayBuffer">, limit: number): Promise<Uint8Array> {
   const declared = Number(res.headers.get("Content-Length") ?? "0");
   if (declared > limit) {
     await res.body?.cancel();

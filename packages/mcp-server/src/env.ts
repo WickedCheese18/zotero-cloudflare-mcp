@@ -23,6 +23,10 @@ export interface Env {
   ENABLE_CRON_INDEXING?: string;
   /** PDFs the hourly job indexes per run (default 5, max 20). */
   INDEX_PER_RUN?: string;
+  /** Max size in MB of files sent through upload links (default 60, max 95). */
+  MAX_UPLOAD_MB?: string;
+  /** Contact email Unpaywall requires on API requests; Unpaywall is skipped without it. */
+  UNPAYWALL_EMAIL?: string;
   /** Max PDF size in MB to download and extract. Default 30. */
   MAX_PDF_MB?: string;
 
@@ -33,6 +37,9 @@ export interface Env {
   CACHE?: KVNamespace;
   /** R2 bucket used by the WebDAV server (optional). Files are read from zotero/KEY.zip. */
   ZOTERO_FILES?: R2Bucket;
+  /** Separate bucket ("zotero-unverified"): files set aside as unverified, and the permanent
+   *  safety-refusal log. Never the Zotero bucket. */
+  UNVERIFIED_FILES?: R2Bucket;
   /** Workers AI (optional): fallback text extraction via toMarkdown(). */
   AI?: Ai;
 
