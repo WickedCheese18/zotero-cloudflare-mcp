@@ -188,6 +188,13 @@ export function createServer(env: Env): McpServer {
       { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       async (a) => json(await upload.createUploadLinks(zot, env, a, { origin: requestOrigin() || (env.MCP_RESOURCE ?? "").replace(/\/mcp$/, ""), requestedBy: signedInLogin() })),
     );
+    tool(
+      "create_upload_manifest_link",
+      `For bulk uploads from a script: get one single-use address (1 hour) that turns a manifest file of up to ${upload.MANIFEST_MAX_FILES} files into upload links, so no per-file details go through the conversation. The script sends the manifest (CSV with header key,filename,size,sha256,kind, or JSON) with \`curl --fail-with-body -T manifest.csv <url>\` and gets back JSON with one upload link (or error) per row; each file then goes to its link exactly as with create_upload_links, with the same checks, verification and logging.`,
+      z.object({}),
+      { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      async () => json(await upload.createManifestLink(env, { origin: requestOrigin() || (env.MCP_RESOURCE ?? "").replace(/\/mcp$/, ""), requestedBy: signedInLogin() })),
+    );
     const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
     tool(
       "save_item",

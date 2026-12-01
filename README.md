@@ -32,6 +32,7 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 | `attach_pdf_from_url` \* | Downloads a PDF and attaches it to an existing item, after automatic safety and match checks (see [Attaching PDFs](#attaching-pdfs-from-a-link)). |
 | `attach_open_access_pdf` \* | Finds and attaches an open-access PDF, trying in order: a given link, PMC's open-access dataset, Europe PMC, Unpaywall (if `UNPAYWALL_EMAIL` is set), OpenAlex, Semantic Scholar. Same checks; reports every attempt. |
 | `create_upload_links` \* | Single-use upload links for files you have locally (full texts and supplements), sent with `curl -T`. See [Uploading files](#uploading-files). |
+| `create_upload_manifest_link` \* | For bulk uploads from a script: one single-use address that turns a manifest of up to 500 files into upload links. See [Many files at once](#many-files-at-once). |
 | `list_safety_refusals` | The permanent log of files refused for safety reasons. |
 | `list_logged_issues` | The permanent log of every other error or problem (refused or set-aside uploads, failed links and lookups, imports that failed, indexing failures, tool errors). |
 
@@ -91,6 +92,16 @@ For full texts and supplements you already have (for example in a repository), `
 2. **Typed and safety-checked:** accepted are PDF, XML (JATS), HTML, CSV, XLSX, DOCX, PPTX, legacy DOC/XLS, ZIP, PNG, JPEG and TIFF (images only as supplements). Refused: macro-enabled Office files, Office files with embedded programs, ActiveX or DDE fields, legacy DOC/XLS with VBA macros, Excel 4.0 macro sheets, embedded file packages or Equation Editor objects, ZIPs containing programs, scripts or nested archives, XML with entity declarations, CSVs with command-running formulas, and PDFs with the risky features above. HTML is stored with scripts, frames and event handlers removed. Maximum 60 MB (`MAX_UPLOAD_MB`).
 3. **Verified against its item.** Full texts: the DOI/PMID/PMCID inside the XML or HTML, or the PDF check. Supplements, strongest first: listed in the article's official record (Europe PMC, by PMCID); the item's DOI, PMID, PMCID or title appears inside the file; the filename contains the PMCID, PMID or DOI suffix.
 4. **Attached** in the Zotero bucket, with its text indexed for search. Re-uploading the same file returns the existing attachment.
+
+### Many files at once
+
+With `create_upload_links`, Claude has to type each file's key, filename, size and checksum into the conversation, which costs tokens and invites typos for large batches. For bulk uploads from a script, use `create_upload_manifest_link` instead. It returns one single-use address (valid 1 hour), and the script sends it a manifest:
+
+```sh
+curl --fail-with-body -T manifest.csv <address>
+```
+
+The manifest is CSV, with the header `key,filename,size,sha256,kind` and one row per file (quote a filename that contains a comma), or JSON: an array of `{key, filename, size, sha256, kind}`. It can list up to 500 files. The response is JSON with one entry per row: an upload link, or the reason that row was refused. The script then sends each file to its link as above, with the same checks and logging. A manifest that can't be read at all is refused without using up the address, so it can be fixed and sent again. Upload links also expire after an hour, so list only as many files as the script can upload in that time.
 
 Files refused for safety reasons are **not kept**, but each refusal is recorded permanently (date, item, filename, size, SHA-256, reason, who asked) in the separate `zotero-unverified` bucket under `safety-log/`; `list_safety_refusals` shows them. Files that are safe but **can't be verified** are not attached; they're kept for your review in the same separate bucket as `<item key>/<filename>`, with a `.json` note listing the checks. That bucket is never mixed with Zotero's.
 
@@ -184,7 +195,7 @@ Add these as **Text** variables under your Worker's **Settings → Variables and
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ENABLE_WRITES` | `false` | `true` adds the write tools: `save_item`, `import_by_doi`, `create_note`, `update_item`, `attach_pdf_from_url`, `attach_open_access_pdf` and `create_upload_links`. Needs *Allow write access* on the Zotero key. |
+| `ENABLE_WRITES` | `false` | `true` adds the write tools: `save_item`, `import_by_doi`, `create_note`, `update_item`, `attach_pdf_from_url`, `attach_open_access_pdf`, `create_upload_links` and `create_upload_manifest_link`. Needs *Allow write access* on the Zotero key. |
 | `ENABLE_CRON_INDEXING` | `true` | Hourly indexing of new PDFs. |
 | `INDEX_PER_RUN` | `5` | PDFs indexed per hourly run (max 20). |
 | `MAX_PDF_MB` | `30` | Largest PDF the server will download. |
