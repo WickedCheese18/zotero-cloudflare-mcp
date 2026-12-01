@@ -269,6 +269,16 @@ Design notes:
 - OAuth 2.1 via [`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider), with its consent-page and upstream sign-in helpers (per-client consent before the GitHub redirect, browser-bound state, PKCE).
 - Repository layout: `packages/mcp-server` (the MCP server), `packages/webdav` (optional WebDAV server).
 
+## Keeping it up to date
+
+The repository maintains itself:
+
+- **CI** (`.github/workflows/ci.yml`) runs the tests, type checks and lint on every pull request. `main` only accepts changes once that check passes.
+- **Dependabot** (`.github/dependabot.yml`) opens a grouped pull request each Monday with updated packages, and one a month for GitHub Actions. Minor and patch updates merge automatically once CI passes, and Cloudflare then redeploys. Major updates wait for review.
+- **Auto-merge** is on for the repository, so any pull request set to auto-merge is merged as soon as its checks pass.
+
+In your own fork, Dependabot and Actions may be off by default. Turn them on under the fork's **Settings → Code security** and **Actions** if you want the same.
+
 ## Troubleshooting
 
 | Symptom | Fix |
