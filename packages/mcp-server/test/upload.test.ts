@@ -57,7 +57,7 @@ describe("inspect: type detection and safety rules", () => {
     expect(detectKind(docx("hi"), "t.docx")).toBe("docx");
     expect(detectKind(zipSync({ "a.csv": strToU8("1") }), "s.zip")).toBe("zip");
     expect(() => detectKind(new Uint8Array([0, 1, 2, 3]), "x.bin")).toThrow(/not accepted/);
-    expect(() => detectKind(enc("plain"), "notes.txt")).toThrow(/not on the accepted list/);
+    expect(() => detectKind(enc("plain"), "notes.txt")).toThrow(/\.txt text is not accepted/);
   });
 
   it.each([
@@ -243,5 +243,102 @@ describe("HTML pages without identifiers", () => {
     const v = verifyFulltext(inspect(html, "p.html"), govItem, itemIds(govItem), new TextDecoder().decode(html));
     expect(v.ok).toBe(false);
     expect(v.checks.join()).toMatch(/stated address differs/);
+  });
+});
+
+describe("extended types (owner approved 1 Dec 2026)", () => {
+  const legacyDoc = fixture("legacy.doc"); // made by LibreOffice, contains the item's DOI
+  const legacyXls = fixture("legacy.xls");
+
+  /** Rename a directory entry in an OLE file (UTF-16LE name + its length field). */
+  const renameEntry = (b: Uint8Array, from: string, to: string) => {
+    const out = b.slice();
+    const pat = new Uint8Array([...from].flatMap((c) => [c.charCodeAt(0), 0]));
+    let at = -1;
+    for (let i = 0; i < out.length - pat.length && at < 0; i++) if (pat.every((x, j) => out[i + j] === x)) at = i;
+    if (at < 0) throw new Error(`entry ${JSON.stringify(from)} not found`);
+    out.fill(0, at, at + 64);
+    [...to].forEach((c, j) => {
+      out[at + j * 2] = c.charCodeAt(0);
+      out[at + j * 2 + 1] = 0;
+    });
+    out[at + 64] = (to.length + 1) * 2;
+    out[at + 65] = 0;
+    return out;
+  };
+
+  it("accepts PNG, JPEG and TIFF by signature, only as supplements", async () => {
+    expect(detectKind(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]), "f.png")).toBe("png");
+    expect(detectKind(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0]), "f.jpg")).toBe("jpeg");
+    expect(detectKind(new Uint8Array([0x49, 0x49, 0x2a, 0x00, 8, 0]), "f.tif")).toBe("tiff");
+    const png = inspect(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]), "PMC7654321_fig1.png");
+    expect(verifyFulltext(png, ITEM, ids).ok).toBe(false);
+    const noRecord = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    expect((await verifySupplement(png, "PMC7654321_fig1.png", ITEM, ids, { fetch: noRecord })).ok).toBe(true);
+  });
+
+  it("refuses SVG (scripts) and Outlook .msg as not accepted, without a safety flag", () => {
+    expect(() => detectKind(enc('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'), "f.svg")).toThrow(/SVG/);
+    try {
+      detectKind(legacyDoc, "mail.msg");
+    } catch (err) {
+      expect((err as Refused).safety).toBe(false);
+    }
+  });
+
+  it("accepts a plain PPTX and refuses macro-enabled or macro-carrying ones", () => {
+    const pptx = (extra: Record<string, Uint8Array> = {}, types = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml") =>
+      zipSync({
+        "[Content_Types].xml": strToU8(`<Types><Override ContentType="${types}"/></Types>`),
+        "ppt/presentation.xml": strToU8("<p:presentation/>"),
+        "ppt/slides/slide1.xml": strToU8("<p:sld><a:t>Slides for doi 10.1234/example.5678</a:t></p:sld>"),
+        ...extra,
+      });
+    expect(inspect(pptx(), "talk.pptx")).toMatchObject({ kind: "pptx" });
+    expect(inspect(pptx(), "talk.pptx").text).toContain("10.1234/example.5678");
+    expect(() => inspect(pptx({ "ppt/vbaProject.bin": strToU8("VBA") }), "talk.pptx")).toThrow(/macros/);
+    expect(() => inspect(pptx({}, "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"), "talk.pptx")).toThrow(/macro-enabled/);
+    expect(() => inspect(pptx(), "talk.pptm")).toThrow(/macro-enabled variants/);
+  });
+
+  it("accepts clean legacy DOC/XLS (real LibreOffice files) and reads their text", () => {
+    expect(inspect(legacyDoc, "supp.doc")).toMatchObject({ kind: "doc", contentType: "application/msword" });
+    expect(inspect(legacyDoc, "supp.doc").text).toContain("10.1234/example.5678");
+    expect(inspect(legacyXls, "supp.xls").text).toContain("10.1234/example.5678");
+  });
+
+  it.each([
+    ["VBA macros (Macros storage)", () => renameEntry(legacyDoc, "\u0001Ole", "Macros"), "supp.doc", /macros/],
+    ["VBA project in a workbook", () => renameEntry(legacyXls, "\u0001Ole", "_VBA_PROJECT_CUR"), "supp.xls", /macros/],
+    ["embedded file package", () => renameEntry(legacyDoc, "\u0001CompObj", "\u0001Ole10Native"), "supp.doc", /embedded file package/],
+    ["Equation Editor object", () => renameEntry(legacyDoc, "\u0001CompObj", "Equation Native"), "supp.doc", /Equation Editor/],
+  ])("refuses legacy files with %s, as a safety finding", (_n, make, name, re) => {
+    try {
+      inspect(make(), name);
+      throw new Error("not refused");
+    } catch (err) {
+      expect(err).toBeInstanceOf(Refused);
+      expect((err as Refused).message).toMatch(re);
+      expect((err as Refused).safety).toBe(true);
+    }
+  });
+
+  it("refuses an Excel 4.0 macro sheet (BOUNDSHEET of type macro)", () => {
+    // Patch the real workbook's BOUNDSHEET record (type 0x0085) to sheet type 0x01 (macro).
+    const b = legacyXls.slice();
+    let patched = false;
+    for (let i = 0; i < b.length - 12 && !patched; i++) {
+      if (b[i] === 0x85 && b[i + 1] === 0x00 && b[i + 2]! >= 8 && b[i + 2]! < 64 && b[i + 3] === 0x00 && b[i + 4 + 5] === 0x00) {
+        b[i + 4 + 5] = 0x01;
+        patched = true;
+      }
+    }
+    expect(patched).toBe(true);
+    expect(() => inspect(b, "supp.xls")).toThrow(/Excel 4\.0 macro sheet/);
+  });
+
+  it("checks legacy Office files inside ZIPs too", () => {
+    expect(() => inspect(zipSync({ "S1.doc": renameEntry(legacyDoc, "\u0001Ole", "Macros") }), "supps.zip")).toThrow(/S1\.doc inside the ZIP: .*macros/);
+    expect(inspect(zipSync({ "S1.doc": legacyDoc }), "supps.zip").kind).toBe("zip");
   });
 });
