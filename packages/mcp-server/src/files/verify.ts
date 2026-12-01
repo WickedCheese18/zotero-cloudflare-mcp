@@ -89,6 +89,29 @@ function htmlIds(html: string): { doi: string[]; pmid: string[] } {
   };
 }
 
+/** Addresses a page states for itself: <link rel="canonical">, og:url, citation URL tags. */
+export function pageAddresses(html: string): string[] {
+  const out: string[] = [];
+  for (const tag of html.match(/<(link|meta)\b[^>]*>/gi) ?? []) {
+    const isCanonical = /<link\b/i.test(tag) && /rel\s*=\s*["']?canonical["'\s>]/i.test(tag);
+    const isMeta = /<meta\b/i.test(tag) && /(property|name)\s*=\s*["'](og:url|citation_public_url|citation_abstract_html_url|citation_fulltext_html_url|dc\.identifier)["']/i.test(tag);
+    if (!isCanonical && !isMeta) continue;
+    const v = tag.match(isCanonical ? /href\s*=\s*["']([^"']+)["']/i : /content\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (v && /^https?:\/\//i.test(decodeEntities(v))) out.push(decodeEntities(v));
+  }
+  return out;
+}
+
+/** Compare URLs ignoring scheme, "www.", case of the host, trailing slash, query and fragment. */
+export function normalizeUrl(u: string): string {
+  try {
+    const url = new URL(u.trim());
+    return `${url.hostname.toLowerCase().replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return "";
+  }
+}
+
 function overlap(a: string[], b: string[]) {
   return a.find((x) => b.includes(x));
 }
@@ -106,10 +129,19 @@ export function verifyFulltext(file: Inspected, item: ItemData, ids: ItemIds, or
         : "the XML has no DOI/PMID/PMCID article-id",
     );
   } else if (file.kind === "html") {
-    const found = htmlIds(originalHtml ?? new TextDecoder().decode(file.bytes));
+    const html = originalHtml ?? new TextDecoder().decode(file.bytes);
+    const found = htmlIds(html);
     const hit = overlap(found.doi, ids.doi) ?? overlap(found.pmid, ids.pmid);
     if (hit) return { ok: true, method: `HTML citation tag ${hit}`, checks };
     checks.push(found.doi.length ? `the page's citation tags name a different article (${found.doi.join(", ")})` : "the page has no citation_doi/citation_pmid tags");
+    // Web pages without identifiers (e.g. government guidance): the page's own stated address
+    // (canonical link, og:url, citation URL tags) must equal the item's URL field.
+    const itemUrl = normalizeUrl(String(item.url ?? ""));
+    const pageUrls = pageAddresses(html);
+    if (itemUrl && pageUrls.some((u) => normalizeUrl(u) === itemUrl)) return { ok: true, method: "the page's canonical address equals the item's URL", checks };
+    checks.push(
+      !itemUrl ? "the item has no URL to compare with the page's address" : pageUrls.length ? "the page's stated address differs from the item's URL" : "the page does not state its own address (canonical/og:url)",
+    );
   } else if (file.kind !== "pdf") {
     return { ok: false, checks: [`full texts must be PDF, XML or HTML, not ${file.kind.toUpperCase()}`] };
   }

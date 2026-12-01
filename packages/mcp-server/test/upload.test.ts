@@ -227,3 +227,21 @@ describe("open-access sources", () => {
     expect(notes.join()).toMatch(/Unpaywall skipped/);
   });
 });
+
+describe("HTML pages without identifiers", () => {
+  const page = (canonical: string) =>
+    enc(`<html><head><title>Physical activity guidelines</title><link rel="canonical" href="${canonical}"></head><body><p>Guidance text.</p></body></html>`);
+  const govItem = { key: "GOV00001", version: 1, itemType: "webpage", title: "UK Chief Medical Officers' physical activity guidelines", url: "https://www.gov.uk/government/publications/physical-activity-guidelines-uk-chief-medical-officers-report", creators: [] } as unknown as ItemData;
+
+  it("verifies by the page's canonical address equal to the item's URL", () => {
+    const v = verifyFulltext(inspect(page("https://gov.uk/government/publications/physical-activity-guidelines-uk-chief-medical-officers-report/"), "p.html"), govItem, itemIds(govItem), new TextDecoder().decode(page("https://gov.uk/government/publications/physical-activity-guidelines-uk-chief-medical-officers-report/")));
+    expect(v).toMatchObject({ ok: true, method: "the page's canonical address equals the item's URL" });
+  });
+
+  it("does not verify a page from a different address", () => {
+    const html = page("https://www.gov.uk/government/publications/something-else");
+    const v = verifyFulltext(inspect(html, "p.html"), govItem, itemIds(govItem), new TextDecoder().decode(html));
+    expect(v.ok).toBe(false);
+    expect(v.checks.join()).toMatch(/stated address differs/);
+  });
+});

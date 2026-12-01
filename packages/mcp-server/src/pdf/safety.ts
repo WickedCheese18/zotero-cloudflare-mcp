@@ -117,7 +117,8 @@ export function rawScan(bytes: Uint8Array): Risk[] {
       continue;
     }
     // Prefer the declared /Length (a direct number); trimming line ends could cut real data.
-    const declared = dict.match(/\/Length (\d+)(?! \d+ R)/);
+    // A direct number only: "/Length 1234 0 R" is a reference to another object, not 123.
+    const declared = dict.match(/\/Length\s+(\d+)(?!\d)(?!\s+\d+\s+R)/);
     let data = bytes.subarray(dataStart, end);
     if (declared && Number(declared[1]) <= data.length) data = data.subarray(0, Number(declared[1]));
     else if (data[data.length - 1] === 0x0a) data = data.subarray(0, data[data.length - 2] === 0x0d ? -2 : -1);
