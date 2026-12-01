@@ -1,0 +1,24 @@
+# Weekly dependency updates, grouped so there is one PR per ecosystem.
+# Minor and patch updates merge automatically once CI passes (see
+# workflows/dependabot-automerge.yml); major updates wait for review.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+      npm-major:
+        update-types: [major]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
