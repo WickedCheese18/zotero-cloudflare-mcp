@@ -33,6 +33,7 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 | `attach_open_access_pdf` \* | Finds and attaches an open-access PDF, trying in order: a given link, PMC's open-access dataset, Europe PMC, Unpaywall (if `UNPAYWALL_EMAIL` is set), OpenAlex, Semantic Scholar. Same checks; reports every attempt. |
 | `create_upload_links` \* | Single-use upload links for files you have locally (full texts and supplements), sent with `curl -T`. See [Uploading files](#uploading-files). |
 | `list_safety_refusals` | The permanent log of files refused for safety reasons. |
+| `list_logged_issues` | The permanent log of every other error or problem (refused or set-aside uploads, failed links and lookups, imports that failed, indexing failures, tool errors). |
 
 \* Only when `ENABLE_WRITES` is `"true"`.
 
@@ -92,6 +93,8 @@ For full texts and supplements you already have (for example in a repository), `
 4. **Attached** in the Zotero bucket, with its text indexed for search. Re-uploading the same file returns the existing attachment.
 
 Files refused for safety reasons are **not kept**, but each refusal is recorded permanently (date, item, filename, size, SHA-256, reason, who asked) in the separate `zotero-unverified` bucket under `safety-log/`; `list_safety_refusals` shows them. Files that are safe but **can't be verified** are not attached; they're kept for your review in the same separate bucket as `<item key>/<filename>`, with a `.json` note listing the checks. That bucket is never mixed with Zotero's.
+
+**Everything else is logged too.** Every other error or problem gets a permanent record under `issue-log/` in the same separate bucket, readable with `list_logged_issues`. That covers uploads refused as unaccepted, damaged or mismatched, set-aside files, invalid links, failed downloads and open-access lookups (with every attempt), DOIs that couldn't be imported, indexing failures and any tool error. Records are also written to the Worker's logs.
 
 ## Before you start
 

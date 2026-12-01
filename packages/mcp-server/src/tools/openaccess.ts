@@ -12,6 +12,7 @@
  */
 import { z } from "zod";
 import type { PipelineDeps } from "../pdf/fulltext.js";
+import { logIssue } from "../files/setaside.js";
 import { itemIds } from "../files/verify.js";
 import type { Item } from "../zotero/types.js";
 import { AttachRefused, attachPdfFromUrl } from "./attach.js";
@@ -128,10 +129,14 @@ export async function attachOpenAccessPdf(deps: PipelineDeps, args: z.infer<type
       attempts.push({ ...c, outcome: err instanceof AttachRefused || err instanceof Error ? err.message.replace(/^Refused: /, "") : "failed" });
     }
   }
-  return {
-    attached: false,
-    reason: candidates.length ? "No candidate PDF passed the checks" : "No open-access PDF found for this item",
-    attempts,
-    notes,
-  };
+  const reason = candidates.length ? "No candidate PDF passed the checks" : "No open-access PDF found for this item";
+  await logIssue(deps.quarantine, {
+    category: "open-access-not-found",
+    tool: "attach_open_access_pdf",
+    itemKey: args.key,
+    reason,
+    details: { attempts, notes },
+    requestedBy: deps.requestedBy,
+  });
+  return { attached: false, reason, attempts, notes };
 }

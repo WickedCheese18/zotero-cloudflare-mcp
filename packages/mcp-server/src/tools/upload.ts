@@ -10,7 +10,7 @@
 import { z } from "zod";
 import type { Env } from "../env.js";
 import { inspect, Refused, type Inspected } from "../files/inspect.js";
-import { logSafetyRefusal, setAside } from "../files/setaside.js";
+import { logIssue, logSafetyRefusal, setAside } from "../files/setaside.js";
 import { itemIds, verifyFulltext, verifySupplement, type UploadKind } from "../files/verify.js";
 import { readCapped, FileTooLargeError } from "../pdf/files.js";
 import { saveExtractedText } from "../pdf/fulltext.js";
@@ -71,7 +71,7 @@ const cleanFilename = (s: string) =>
 
 export async function createUploadLinks(
   zot: ZoteroClient,
-  env: Pick<Env, "CACHE" | "MAX_UPLOAD_MB">,
+  env: Pick<Env, "CACHE" | "MAX_UPLOAD_MB" | "UNVERIFIED_FILES">,
   args: z.infer<typeof createUploadLinksSchema>,
   ctx: { origin: string; requestedBy?: string },
 ) {
@@ -82,8 +82,12 @@ export async function createUploadLinks(
   const results = [];
   for (const f of args.files) {
     const filename = cleanFilename(f.filename);
+    const problem = async (error: string) => {
+      results.push({ key: f.key, filename, error });
+      await logIssue(env.UNVERIFIED_FILES, { category: "upload-link", tool: "create_upload_links", itemKey: f.key, filename, size: f.size, sha256: f.sha256, reason: error, requestedBy: ctx.requestedBy });
+    };
     if (f.size > max) {
-      results.push({ key: f.key, filename, error: `File is ${(f.size / 1e6).toFixed(1)} MB; the limit is ${(max / 1e6).toFixed(0)} MB` });
+      await problem(`File is ${(f.size / 1e6).toFixed(1)} MB; the limit is ${(max / 1e6).toFixed(0)} MB`);
       continue;
     }
     if (!parents.has(f.key)) {
@@ -91,11 +95,11 @@ export async function createUploadLinks(
     }
     const parent = parents.get(f.key);
     if (!parent) {
-      results.push({ key: f.key, filename, error: "No such item in the library" });
+      await problem("No such item in the library");
       continue;
     }
     if (parent.data.itemType === "attachment" || parent.data.itemType === "note") {
-      results.push({ key: f.key, filename, error: "Files can only be attached to a regular item" });
+      await problem("Files can only be attached to a regular item");
       continue;
     }
     const token = randomToken();
@@ -148,13 +152,33 @@ export async function handleUpload(request: Request, deps: UploadDeps): Promise<
   if (!kv || !token) return json(404, { status: "refused", reason: "This upload link is not valid" });
   const kKey = tokenKey(await hashToken(token));
   const rec = await kv.get<LinkRecord>(kKey, "json");
-  if (!rec) return json(404, { status: "refused", reason: "This upload link is invalid, already used, or expired; ask for a new one" });
+  if (!rec) {
+    const reason = "This upload link is invalid, already used, or expired; ask for a new one";
+    await logIssue(deps.env.UNVERIFIED_FILES, { category: "upload-link", reason, details: { tokenPrefix: token.slice(0, 6) } });
+    return json(404, { status: "refused", reason });
+  }
   await kv.delete(kKey); // single use
 
+  let errored = false;
   const out = await processUpload(request, rec, deps).catch((err): UploadOutcome => {
+    errored = true;
     console.error("upload failed:", err instanceof Error ? err.message : "unknown");
     return { status: "refused", reason: err instanceof Error ? err.message : "Upload failed", safety: false };
   });
+  // Everything except a clean attach / known duplicate goes in the issue log (safety refusals
+  // are already in the safety log).
+  if (out.status === "set-aside-unverified" || (out.status === "refused" && !out.safety)) {
+    await logIssue(deps.env.UNVERIFIED_FILES, {
+      category: errored ? "upload-error" : out.status === "set-aside-unverified" ? "upload-set-aside" : "upload-refused",
+      itemKey: rec.itemKey,
+      filename: rec.filename,
+      size: rec.size,
+      sha256: rec.sha256,
+      reason: out.reason,
+      details: out.status === "set-aside-unverified" ? { checks: out.checks, location: out.location } : undefined,
+      requestedBy: rec.requestedBy,
+    });
+  }
   const status = out.status === "attached" ? 201 : out.status === "already-attached" ? 200 : 422;
   return json(status, { item: rec.itemKey, filename: rec.filename, ...out });
 }

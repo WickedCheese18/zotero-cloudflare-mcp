@@ -342,3 +342,33 @@ describe("extended types (owner approved 1 Dec 2026)", () => {
     expect(inspect(zipSync({ "S1.doc": legacyDoc }), "supps.zip").kind).toBe("zip");
   });
 });
+
+describe("persistent logging of every problem (owner: 'any error or issue should go into the persistent log')", () => {
+  it("logs refused, set-aside and invalid-link uploads in issue-log/, safety ones only in safety-log/", async () => {
+    const kv = memoryKV();
+    const log = new Map<string, string>();
+    const quarantine = {
+      put: async (k: string, v: unknown) => void log.set(k, String(v instanceof Uint8Array ? "<bytes>" : v)),
+      head: async () => null,
+    } as unknown as R2Bucket;
+    const children: unknown[] = [];
+    const { zot } = fakeZotero({ "GET /items/ITEM0001": item("ITEM0001", ITEM), "GET /items/ITEM0001/children": () => Response.json(children) });
+    const env = { CACHE: kv, ZOTERO_FILES: undefined, UNVERIFIED_FILES: quarantine, MAX_UPLOAD_MB: "60" };
+    const noRecord = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    const send = async (bytes: Uint8Array, filename: string) => {
+      const r = await createUploadLinks(zot, env, { files: [{ key: "ITEM0001", filename, size: bytes.length, sha256: sha(bytes), kind: "supplement" }] }, { origin: "https://x", requestedBy: "owner" });
+      return handleUpload(new Request((r.links[0] as { url: string }).url, { method: "PUT", body: bytes }), { zot, env, fetch: noRecord });
+    };
+    await send(enc("just text"), "notes.txt"); // not accepted
+    await send(enc("a,b\n1,2"), "table9.csv"); // safe, unverified -> set aside
+    await send(docx("x", { "word/vbaProject.bin": strToU8("VBA") }), "macro.docx"); // safety
+    await handleUpload(new Request("https://x/upload/bogus", { method: "PUT", body: "x" }), { zot, env, fetch: noRecord });
+
+    const issues = [...log.entries()].filter(([k]) => k.startsWith("issue-log/")).map(([, v]) => JSON.parse(v));
+    const safety = [...log.keys()].filter((k) => k.startsWith("safety-log/"));
+    expect(issues.map((i) => i.category).sort()).toEqual(["upload-link", "upload-refused", "upload-set-aside"]);
+    expect(issues.find((i) => i.category === "upload-refused")).toMatchObject({ filename: "notes.txt", requestedBy: "owner", reason: expect.stringMatching(/not accepted/) });
+    expect(issues.find((i) => i.category === "upload-set-aside").details.checks.length).toBeGreaterThan(0);
+    expect(safety).toHaveLength(1); // the macro file, and not duplicated in issue-log
+  });
+});

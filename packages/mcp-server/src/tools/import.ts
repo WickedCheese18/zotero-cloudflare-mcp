@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ZoteroClient } from "../zotero/client.js";
+import { logIssue } from "../files/setaside.js";
 import { IdIndex, normalizeDoi } from "../zotero/idindex.js";
 import { convert, lookup, LookupError, parseIdentifier, typeInfo, zoteroType, type Identifier, type LookupDeps } from "../zotero/identifiers.js";
 import type { Item } from "../zotero/types.js";
@@ -31,6 +32,9 @@ function writeToken(): string {
 export interface ImportDeps extends LookupDeps {
   /** KV for the DOI/PMID index (optional; rebuilt per call without it). */
   cache?: KVNamespace;
+  /** Bucket for the persistent issue log. */
+  issues?: R2Bucket;
+  requestedBy?: string;
 }
 
 export async function importByDoi(zot: ZoteroClient, args: z.infer<typeof importByDoiSchema>, deps: ImportDeps = {}) {
@@ -112,6 +116,11 @@ export async function importByDoi(zot: ZoteroClient, args: z.infer<typeof import
     }
   }
 
+  for (const o of outcomes) {
+    if (o.status === "not-found" || o.status === "invalid" || o.status === "failed") {
+      await logIssue(deps.issues, { category: "import-problem", tool: "import_by_doi", identifier: o.identifier, reason: `${o.status}: ${o.error}`, requestedBy: deps.requestedBy });
+    }
+  }
   const count = (s: Outcome["status"]) => outcomes.filter((o) => o.status === s).length;
   return {
     created: count("created"),

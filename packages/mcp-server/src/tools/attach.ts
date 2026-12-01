@@ -19,7 +19,10 @@ export const attachPdfSchema = z.object({
   title: z.string().max(200).default("Full Text PDF").describe("Attachment title shown in Zotero"),
 });
 
-export class AttachRefused extends Error {}
+export class AttachRefused extends Error {
+  /** Already recorded in the safety log (so the generic issue log skips it). */
+  safetyLogged = false;
+}
 
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
@@ -176,7 +179,9 @@ export async function attachPdfFromUrl(deps: PipelineDeps, args: z.infer<typeof 
         reason: err.message,
         requestedBy: deps.requestedBy,
       });
-      throw new AttachRefused(err.message);
+      const refused = new AttachRefused(err.message);
+      refused.safetyLogged = true;
+      throw refused;
     }
     throw err;
   }

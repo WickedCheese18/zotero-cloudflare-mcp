@@ -3,6 +3,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { env as workerEnv } from "cloudflare:workers";
 import { authHandler } from "./auth/github.js";
 import { runIndexing } from "./cron.js";
+import { logIssue } from "./files/setaside.js";
 import { isAllowed, type Env, type Props } from "./env.js";
 import { createServer, makeClient } from "./server.js";
 import { setRequestOrigin } from "./request-context.js";
@@ -77,7 +78,9 @@ export default {
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(
       Promise.all([
-        runIndexing(env).catch((err) => console.error("indexing failed:", err instanceof Error ? err.message : "unknown")),
+        runIndexing(env).catch((err) =>
+          logIssue(env.UNVERIFIED_FILES, { category: "indexing-failed", tool: "background indexing", reason: `the hourly run failed: ${err instanceof Error ? err.message : "unknown"}` }),
+        ),
         // Purging works on the KV store as a whole; any resource value will do.
         Promise.resolve()
           .then(() => (providers.values().next().value ?? buildProvider("https://purge.invalid/mcp")).purgeExpiredData(env))

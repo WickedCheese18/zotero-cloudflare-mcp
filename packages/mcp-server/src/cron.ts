@@ -5,6 +5,7 @@
 import { flag, type Env } from "./env.js";
 import { describeError, getFullText, setStatus, statusKey, type IndexStatus, type PipelineDeps } from "./pdf/fulltext.js";
 import { makeClient, pipelineDeps } from "./server.js";
+import { logIssue } from "./files/setaside.js";
 import { isPdfAttachment, isStoredFile } from "./zotero/format.js";
 import type { Item, ItemData } from "./zotero/types.js";
 
@@ -83,6 +84,13 @@ export async function runIndexing(env: Env, deps?: PipelineDeps): Promise<IndexR
       }
       if (status.state !== "no-text-layer") await setStatus(withCache.cache, att.key, status);
       results.push({ key: att.key, state: status.state });
+      await logIssue(withCache.quarantine, {
+        category: "indexing-failed",
+        tool: "background indexing",
+        itemKey: att.key,
+        filename: att.filename,
+        reason: `${status.state}${"detail" in status && status.detail ? `: ${status.detail}` : ""}`,
+      });
     }
   }
   if (results.length) console.log("indexing:", JSON.stringify(results));
