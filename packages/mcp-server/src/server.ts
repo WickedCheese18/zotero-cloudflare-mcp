@@ -7,7 +7,7 @@ import * as fulltext from "./tools/fulltext.js";
 import * as importTool from "./tools/import.js";
 import * as upload from "./tools/upload.js";
 import * as openaccess from "./tools/openaccess.js";
-import { listSafetyRefusals } from "./files/setaside.js";
+import { listIssues, listSafetyRefusals, logIssue } from "./files/setaside.js";
 import { requestOrigin, signedInLogin } from "./request-context.js";
 import * as read from "./tools/read.js";
 import * as write from "./tools/write.js";
@@ -35,12 +35,28 @@ export function pipelineDeps(env: Env, zot: ZoteroClient): PipelineDeps {
 
 type Result = ReturnType<typeof json> | { content: { type: "text"; text: string }[]; isError: true };
 
-/** Run a tool body; turn errors into a short message instead of a stack trace. */
-async function safely(fn: () => Promise<Result>): Promise<Result> {
+/**
+ * Run a tool body; turn errors into a short message instead of a stack trace, and record
+ * every error in the persistent issue log (except safety refusals, already in the safety log).
+ */
+async function safely(fn: () => Promise<Result>, log?: { bucket?: R2Bucket; tool: string; args: unknown }): Promise<Result> {
   try {
     return await fn();
   } catch (err) {
-    return errorResult(err instanceof Error ? err.message : "Unexpected error");
+    const message = err instanceof Error ? err.message : "Unexpected error";
+    if (log && !(err as { safetyLogged?: boolean })?.safetyLogged) {
+      const a = (log.args ?? {}) as Record<string, unknown>;
+      await logIssue(log.bucket, {
+        category: "tool-error",
+        tool: log.tool,
+        itemKey: typeof a.key === "string" ? a.key : undefined,
+        url: typeof a.url === "string" ? a.url : undefined,
+        reason: message,
+        details: { args: JSON.stringify(log.args ?? {}).slice(0, 1000) },
+        requestedBy: signedInLogin(),
+      });
+    }
+    return errorResult(message);
   }
 }
 
@@ -68,7 +84,7 @@ export function createServer(env: Env): McpServer {
     // The generic schema type is too wide for registerTool's overloads; the runtime contract is the same.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (server.registerTool as any).call(server, name, { description, inputSchema: schema, annotations }, (args: unknown) =>
-      setupError ? errorResult(`Server setup problem: ${setupError}`) : safely(() => run(args as z.infer<S>)),
+      setupError ? errorResult(`Server setup problem: ${setupError}`) : safely(() => run(args as z.infer<S>), { bucket: env.UNVERIFIED_FILES, tool: name, args }),
     );
   };
 
@@ -139,6 +155,19 @@ export function createServer(env: Env): McpServer {
     READ_ONLY,
     async (a) => json({ refusals: await listSafetyRefusals(env.UNVERIFIED_FILES, a) }),
   );
+  tool(
+    "list_logged_issues",
+    "List every other recorded error or problem, newest first, from the permanent issue log: refused or set-aside uploads, failed links, open-access lookups with no usable PDF, DOIs that could not be imported, indexing failures and tool errors. Returns when, the category, the item/file/link and the reason.",
+    z.object({
+      limit: z.number().int().min(1).max(200).default(50),
+      since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Only issues on or after this date (YYYY-MM-DD)"),
+      category: z
+        .enum(["upload-refused", "upload-set-aside", "upload-error", "upload-link", "tool-error", "import-problem", "open-access-not-found", "indexing-failed"])
+        .optional(),
+    }),
+    READ_ONLY,
+    async (a) => json({ issues: await listIssues(env.UNVERIFIED_FILES, a) }),
+  );
 
   if (flag(env.ENABLE_WRITES)) {
     tool(
@@ -168,7 +197,7 @@ export function createServer(env: Env): McpServer {
       "Create Zotero items from DOIs or PubMed IDs, up to 20 per call (batch them), with full metadata looked up from doi.org (Crossref/DataCite) or PubMed. Skips identifiers already in the library (checked by DOI/PMID field and extra) and returns the existing key instead; reports any metadata Zotero has no field for. Optional collections and tags. Returns each identifier's outcome and new item key.",
       importTool.importByDoiSchema,
       { ...WRITE, openWorldHint: true },
-      async (a) => json(await importTool.importByDoi(zot, a, { cache: env.CACHE })),
+      async (a) => json(await importTool.importByDoi(zot, a, { cache: env.CACHE, issues: env.UNVERIFIED_FILES, requestedBy: signedInLogin() })),
     );
     tool(
       "create_note",

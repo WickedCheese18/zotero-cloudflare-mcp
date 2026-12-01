@@ -148,3 +148,16 @@ describe("other fixes", () => {
     expect(await findSameAttachment(atts, "ccc", "https://other", bucket)).toBeNull();
   });
 });
+
+describe("issue log for imports", () => {
+  it("records identifiers that could not be imported", async () => {
+    const log: string[] = [];
+    const issues = { put: async (_k: string, v: string) => void log.push(v) } as unknown as R2Bucket;
+    const { zot } = fakeZotero({ "GET /items": [] });
+    const fetchImpl = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    await importByDoi(zot, importByDoiSchema.parse({ identifiers: ["not-an-id", "10.9999/missing"] }), { fetch: fetchImpl, issues, requestedBy: "owner" });
+    const recs = log.map((v) => JSON.parse(v));
+    expect(recs.map((r) => r.reason)).toEqual([expect.stringMatching(/^invalid/), expect.stringMatching(/^not-found: DOI not found/)]);
+    expect(recs[0]).toMatchObject({ category: "import-problem", tool: "import_by_doi", requestedBy: "owner" });
+  });
+});

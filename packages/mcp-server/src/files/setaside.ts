@@ -5,6 +5,9 @@
  *    be matched to their item. Kept for the owner to review; never attached or served.
  *  - safety-log/<yyyy-mm-dd>/<time>-<sha256 prefix>.json: a permanent record of every file
  *    refused for safety reasons (upload or URL). Only the record is kept, not the file.
+ *  - issue-log/<yyyy-mm-dd>/<time>-<id>.json: a permanent record of every other error or
+ *    problem (refused or set-aside uploads, failed links and lookups, tool errors, indexing
+ *    failures), as the owner asked: everything is logged.
  */
 
 export interface SafetyRecord {
@@ -22,33 +25,68 @@ export interface SafetyRecord {
 
 const safeName = (s: string) => [...s].map((c) => (c.charCodeAt(0) < 32 || "\\/:*?\"<>|".includes(c) ? "_" : c)).join("").slice(0, 200) || "file";
 
-export async function logSafetyRefusal(bucket: R2Bucket | undefined, rec: SafetyRecord): Promise<void> {
-  // Always also in Workers Logs, so nothing is lost if the bucket is not bound.
-  console.log(JSON.stringify({ event: "safety_refusal", ...rec }));
+async function writeRecord(bucket: R2Bucket | undefined, prefix: string, at: string, id: string, rec: object, event: string): Promise<void> {
+  // Always also in Workers Logs, so nothing is lost if the bucket is not bound or the write fails.
+  console.log(JSON.stringify({ event, ...rec }));
   if (!bucket) return;
-  const day = rec.at.slice(0, 10);
-  const time = rec.at.slice(11, 19).replace(/:/g, "");
-  const id = (rec.sha256 ?? crypto.randomUUID()).slice(0, 12);
+  const day = at.slice(0, 10);
+  const time = at.slice(11, 23).replace(/[:.]/g, "");
   await bucket
-    .put(`safety-log/${day}/${time}-${id}.json`, JSON.stringify(rec, null, 2), { httpMetadata: { contentType: "application/json" } })
-    .catch((err) => console.error("safety log write failed:", err instanceof Error ? err.message : "unknown"));
+    .put(`${prefix}/${day}/${time}-${id}.json`, JSON.stringify(rec, null, 2), { httpMetadata: { contentType: "application/json" } })
+    .catch((err) => console.error(`${prefix} write failed:`, err instanceof Error ? err.message : "unknown"));
 }
 
-export async function listSafetyRefusals(bucket: R2Bucket | undefined, opts: { limit: number; since?: string }): Promise<SafetyRecord[]> {
-  if (!bucket) throw new Error("The UNVERIFIED_FILES bucket is not configured, so there is no persistent safety log (see wrangler.jsonc)");
-  const out: SafetyRecord[] = [];
-  let cursor: string | undefined;
+export async function logSafetyRefusal(bucket: R2Bucket | undefined, rec: SafetyRecord): Promise<void> {
+  await writeRecord(bucket, "safety-log", rec.at, (rec.sha256 ?? crypto.randomUUID()).slice(0, 12), rec, "safety_refusal");
+}
+
+export interface IssueRecord {
+  at: string;
+  /** e.g. upload-refused, upload-set-aside, upload-error, upload-link, tool-error, import-problem, open-access-not-found, indexing-failed */
+  category: string;
+  tool?: string;
+  itemKey?: string;
+  filename?: string;
+  url?: string;
+  identifier?: string;
+  size?: number;
+  sha256?: string;
+  reason: string;
+  details?: unknown;
+  requestedBy?: string;
+}
+
+export async function logIssue(bucket: R2Bucket | undefined, rec: Omit<IssueRecord, "at"> & { at?: string }): Promise<void> {
+  const full: IssueRecord = { at: rec.at ?? new Date().toISOString(), ...rec } as IssueRecord;
+  await writeRecord(bucket, "issue-log", full.at, crypto.randomUUID().slice(0, 8), full, "issue");
+}
+
+async function listLog<T>(bucket: R2Bucket | undefined, prefix: string, opts: { limit: number; since?: string }, keep: (r: T) => boolean = () => true): Promise<T[]> {
+  if (!bucket) throw new Error("The UNVERIFIED_FILES bucket is not configured, so there is no persistent log (see wrangler.jsonc)");
   const keys: string[] = [];
+  let cursor: string | undefined;
   do {
-    const page = await bucket.list({ prefix: "safety-log/", cursor, startAfter: opts.since ? `safety-log/${opts.since}` : undefined });
+    const page = await bucket.list({ prefix: `${prefix}/`, cursor, startAfter: opts.since && !cursor ? `${prefix}/${opts.since}` : undefined });
     keys.push(...page.objects.map((o) => o.key));
     cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor && keys.length < 5000);
-  for (const k of keys.sort().reverse().slice(0, opts.limit)) {
+  } while (cursor && keys.length < 20000);
+  const out: T[] = [];
+  for (const k of keys.sort().reverse()) {
+    if (out.length >= opts.limit) break;
     const obj = await bucket.get(k);
-    if (obj) out.push((await obj.json()) as SafetyRecord);
+    if (!obj) continue;
+    const rec = (await obj.json()) as T;
+    if (keep(rec)) out.push(rec);
   }
   return out;
+}
+
+export function listSafetyRefusals(bucket: R2Bucket | undefined, opts: { limit: number; since?: string }): Promise<SafetyRecord[]> {
+  return listLog<SafetyRecord>(bucket, "safety-log", opts);
+}
+
+export function listIssues(bucket: R2Bucket | undefined, opts: { limit: number; since?: string; category?: string }): Promise<IssueRecord[]> {
+  return listLog<IssueRecord>(bucket, "issue-log", opts, (r) => !opts.category || r.category === opts.category);
 }
 
 export interface SetAsideNote {
