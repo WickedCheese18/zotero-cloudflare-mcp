@@ -150,7 +150,7 @@ export function createServer(env: Env): McpServer {
     );
     tool(
       "create_upload_links",
-      "Get single-use upload links (1 hour) for up to 50 files, each tied to a Zotero item: full texts (PDF, JATS XML, HTML) or supplements (PDF, XML, HTML, CSV, XLSX, DOCX, ZIP). Send each file with `curl --fail-with-body -T <file> <url>`; the file never passes through the conversation. Each upload is safety-checked and verified against its item before it is attached; unsafe files are refused (and logged), unverifiable ones are set aside for review. Needs each file's size and SHA-256.",
+      "Get single-use upload links (1 hour) for up to 50 files, each tied to a Zotero item: full texts (PDF, JATS XML, HTML) or supplements (PDF, XML, HTML, CSV, XLSX, DOCX, PPTX, DOC, XLS, ZIP, PNG, JPEG, TIFF). Send each file with `curl --fail-with-body -T <file> <url>`; the file never passes through the conversation. Each upload is safety-checked and verified against its item before it is attached; unsafe files are refused (and logged), unverifiable ones are set aside for review. Needs each file's size and SHA-256.",
       upload.createUploadLinksSchema,
       { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       async (a) => json(await upload.createUploadLinks(zot, env, a, { origin: requestOrigin() || (env.MCP_RESOURCE ?? "").replace(/\/mcp$/, ""), requestedBy: signedInLogin() })),

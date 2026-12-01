@@ -192,7 +192,7 @@ async function processUpload(request: Request, rec: LinkRecord, deps: UploadDeps
     file = inspect(bytes, rec.filename);
   } catch (err) {
     if (err instanceof Refused) {
-      const safety = !/not accepted|not on the accepted list|damaged|could not be checked|not a JATS/.test(err.message);
+      const safety = err.safety;
       if (safety) await logSafety(err.message);
       return { status: "refused", reason: err.message, safety };
     }

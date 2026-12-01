@@ -9,9 +9,10 @@
  * Like the PDF check, this is a feature filter, not an antivirus.
  */
 import { decodeEntities } from "../zotero/identifiers.js";
+import { checkLegacyOffice, isOle } from "./ole.js";
 import { isZip, listZip, readEntry, ZipError, type ZipEntry } from "./zip.js";
 
-export type FileKind = "pdf" | "xml" | "html" | "csv" | "xlsx" | "docx" | "zip";
+export type FileKind = "pdf" | "xml" | "html" | "csv" | "xlsx" | "docx" | "pptx" | "zip" | "doc" | "xls" | "png" | "jpeg" | "tiff";
 
 export const CONTENT_TYPES: Record<FileKind, string> = {
   pdf: "application/pdf",
@@ -20,10 +21,26 @@ export const CONTENT_TYPES: Record<FileKind, string> = {
   csv: "text/csv",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   zip: "application/zip",
+  doc: "application/msword",
+  xls: "application/vnd.ms-excel",
+  png: "image/png",
+  jpeg: "image/jpeg",
+  tiff: "image/tiff",
 };
 
-export class Refused extends Error {}
+const ACCEPTED = "PDF, XML, HTML, CSV, XLSX, DOCX, PPTX, DOC, XLS, ZIP, PNG, JPEG, TIFF";
+
+export class Refused extends Error {
+  /** True for safety findings (logged permanently); false for "not accepted / can't be checked". */
+  constructor(
+    message: string,
+    public safety = true,
+  ) {
+    super(message);
+  }
+}
 
 export interface Inspected {
   kind: FileKind;
@@ -53,32 +70,44 @@ function looksText(bytes: Uint8Array): boolean {
   return true;
 }
 
+const startsWith = (b: Uint8Array, sig: number[]) => sig.every((x, i) => b[i] === x);
+
 export function detectKind(bytes: Uint8Array, filename: string): FileKind {
   const e = ext(filename);
+  const notAccepted = (what: string) => new Refused(`${what} is not accepted; allowed: ${ACCEPTED}`, false);
   const head = decodeUtf8(bytes.subarray(0, 2048)).replace(/^\uFEFF/, "").trimStart().toLowerCase();
   if (decodeUtf8(bytes.subarray(0, 1024)).includes("%PDF-")) return "pdf";
+  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "png";
+  if (startsWith(bytes, [0xff, 0xd8, 0xff])) return "jpeg";
+  if (startsWith(bytes, [0x49, 0x49, 0x2a, 0x00]) || startsWith(bytes, [0x4d, 0x4d, 0x00, 0x2a]) || startsWith(bytes, [0x49, 0x49, 0x2b, 0x00]) || startsWith(bytes, [0x4d, 0x4d, 0x00, 0x2b])) return "tiff";
+  if (isOle(bytes)) {
+    if (e === "doc") return "doc";
+    if (e === "xls") return "xls";
+    throw notAccepted(`this legacy Office/Outlook file (.${e || "unknown"})`);
+  }
   if (isZip(bytes)) {
     let names: string[];
     try {
       names = listZip(bytes).map((x) => x.name);
     } catch (err) {
-      throw new Refused(err instanceof Error ? `damaged archive: ${err.message}` : "damaged archive");
+      throw new Refused(err instanceof Error ? `damaged archive: ${err.message}` : "damaged archive", false);
     }
     if (names.includes("[Content_Types].xml")) {
       if (names.some((n) => n.startsWith("xl/"))) return "xlsx";
       if (names.some((n) => n.startsWith("word/"))) return "docx";
-      throw new Refused("this Office file type is not accepted (only .xlsx and .docx)");
+      if (names.some((n) => n.startsWith("ppt/"))) return "pptx";
+      throw notAccepted("this Office file type");
     }
     return "zip";
   }
-  if (!looksText(bytes)) throw new Refused(`file type not accepted (.${e || "unknown"}); allowed: PDF, XML, HTML, CSV, XLSX, DOCX, ZIP`);
-  if (head.startsWith("<!doctype html") || head.startsWith("<html") || (e === "html" || e === "htm")) return "html";
-  if (head.startsWith("<?xml") || head.startsWith("<article") || head.startsWith("<!doctype article") || e === "xml" || e === "nxml") return "xml";
-  if (e === "csv" || e === "tsv" || e === "txt") {
-    if (e !== "csv") throw new Refused(`.${e} files are not on the accepted list (PDF, XML, HTML, CSV, XLSX, DOCX, ZIP)`);
-    return "csv";
+  if (!looksText(bytes)) throw notAccepted(`this file type (.${e || "unknown"})`);
+  if (head.startsWith("<!doctype html") || head.startsWith("<html") || e === "html" || e === "htm") return "html";
+  if (head.startsWith("<?xml") || head.startsWith("<article") || head.startsWith("<!doctype article") || e === "xml" || e === "nxml") {
+    if (head.includes("<svg")) throw notAccepted("SVG (it can contain scripts)");
+    return "xml";
   }
-  throw new Refused(`file type not accepted (.${e || "unknown"}); allowed: PDF, XML, HTML, CSV, XLSX, DOCX, ZIP`);
+  if (e === "csv") return "csv";
+  throw notAccepted(`.${e || "unknown"} text`);
 }
 
 /** Text content of XML/HTML: tags removed, entities decoded. */
@@ -98,7 +127,7 @@ export function markupText(s: string): string {
 function inspectXml(bytes: Uint8Array): Inspected {
   const s = decodeUtf8(bytes);
   if (/<!ENTITY/i.test(s)) throw new Refused("the XML declares entities (<!ENTITY>), which can be used for attacks on XML readers");
-  if (!/<article[\s>]/i.test(s)) throw new Refused("the XML is not a JATS article (no <article> element)");
+  if (!/<article[\s>]/i.test(s)) throw new Refused("the XML is not a JATS article (no <article> element)", false);
   return { kind: "xml", contentType: CONTENT_TYPES.xml, bytes, text: markupText(s), notes: [] };
 }
 
@@ -142,14 +171,14 @@ function inspectCsv(bytes: Uint8Array): Inspected {
   return { kind: "csv", contentType: CONTENT_TYPES.csv, bytes, text: s, notes: [] };
 }
 
-function inspectOffice(bytes: Uint8Array, kind: "xlsx" | "docx", filename: string): Inspected {
+function inspectOffice(bytes: Uint8Array, kind: "xlsx" | "docx" | "pptx", filename: string): Inspected {
   const e = ext(filename);
-  if (e && !["xlsx", "docx"].includes(e)) throw new Refused(`a .${e} file must be a plain .xlsx or .docx`);
+  if (e && !["xlsx", "docx", "pptx"].includes(e)) throw new Refused(`a .${e} file must be a plain .xlsx, .docx or .pptx (macro-enabled variants are refused)`);
   let entries: ZipEntry[];
   try {
     entries = listZip(bytes);
   } catch (err) {
-    throw new Refused(err instanceof Error ? `damaged Office file: ${err.message}` : "damaged Office file");
+    throw new Refused(err instanceof Error ? `damaged Office file: ${err.message}` : "damaged Office file", false);
   }
   const names = entries.map((x) => x.name.toLowerCase());
   if (names.some((n) => n.endsWith("vbaproject.bin") || n.endsWith("vbadata.xml"))) throw new Refused("the file contains macros (embedded VBA code)");
@@ -158,10 +187,14 @@ function inspectOffice(bytes: Uint8Array, kind: "xlsx" | "docx", filename: strin
   const ct = entries.find((x) => x.name === "[Content_Types].xml");
   const types = ct ? decodeUtf8(readEntry(bytes, ct)) : "";
   if (/macroEnabled/i.test(types)) throw new Refused("the file is a macro-enabled Office document");
-  const textParts = kind === "docx" ? ["word/document.xml"] : ["xl/sharedstrings.xml"];
+  const textParts = kind === "docx" ? ["word/document.xml"] : kind === "xlsx" ? ["xl/sharedstrings.xml"] : [];
   let text = "";
   for (const e of entries) {
-    if (!textParts.includes(e.name.toLowerCase()) && !(kind === "docx" && /^word\/(header|footer)\d*\.xml$/i.test(e.name))) continue;
+    const isText =
+      textParts.includes(e.name.toLowerCase()) ||
+      (kind === "docx" && /^word\/(header|footer)\d*\.xml$/i.test(e.name)) ||
+      (kind === "pptx" && /^ppt\/(slides\/slide|notesSlides\/notesSlide)\d+\.xml$/i.test(e.name));
+    if (!isText) continue;
     const xml = decodeUtf8(readEntry(bytes, e));
     if (/\bDDE(AUTO)?\b/.test(xml) && /<w:instrText|<w:fldSimple/.test(xml)) throw new Refused("the document contains DDE fields that can run commands");
     text += " " + markupText(xml);
@@ -180,7 +213,7 @@ function inspectZip(bytes: Uint8Array): Inspected {
   try {
     entries = listZip(bytes);
   } catch (err) {
-    throw new Refused(err instanceof Error ? `damaged ZIP: ${err.message}` : "damaged ZIP");
+    throw new Refused(err instanceof Error ? `damaged ZIP: ${err.message}` : "damaged ZIP", false);
   }
   const files = entries.filter((x) => !x.name.endsWith("/"));
   for (const x of files) {
@@ -195,14 +228,22 @@ function inspectZip(bytes: Uint8Array): Inspected {
   // Office files inside a ZIP get the Office checks too.
   for (const x of files) {
     const e = ext(x.name);
-    if (e === "xlsx" || e === "docx") {
+    if (e === "xlsx" || e === "docx" || e === "pptx") {
       try {
         inspectOffice(readEntry(bytes, x, 64 * 1024 * 1024), e, x.name);
       } catch (err) {
-        if (err instanceof Refused) throw new Refused(`${x.name} inside the ZIP: ${err.message}`);
-        if (err instanceof ZipError) throw new Refused(`${x.name} inside the ZIP could not be checked: ${err.message}`);
+        if (err instanceof Refused) throw new Refused(`${x.name} inside the ZIP: ${err.message}`, err.safety);
+        if (err instanceof ZipError) throw new Refused(`${x.name} inside the ZIP could not be checked: ${err.message}`, false);
         throw err;
       }
+    }
+  }
+  for (const x of files) {
+    const e = ext(x.name);
+    if (e === "doc" || e === "xls") {
+      const inner = readEntry(bytes, x, 64 * 1024 * 1024);
+      const r = checkLegacyOffice(inner, e);
+      if (r.problem) throw new Refused(`${x.name} inside the ZIP: ${r.problem}`, !r.uncheckable);
     }
   }
   return { kind: "zip", contentType: CONTENT_TYPES.zip, bytes, text: files.map((x) => x.name).join(" "), notes: [] };
@@ -225,8 +266,19 @@ export function inspect(bytes: Uint8Array, filename: string): Inspected {
       return inspectCsv(bytes);
     case "xlsx":
     case "docx":
+    case "pptx":
       return inspectOffice(bytes, kind, filename);
     case "zip":
       return inspectZip(bytes);
+    case "doc":
+    case "xls": {
+      const r = checkLegacyOffice(bytes, kind);
+      if (r.problem) throw new Refused(r.problem, !r.uncheckable);
+      return { kind, contentType: CONTENT_TYPES[kind], bytes, text: r.text, notes: [] };
+    }
+    case "png":
+    case "jpeg":
+    case "tiff":
+      return { kind, contentType: CONTENT_TYPES[kind], bytes, text: "", notes: [] };
   }
 }
