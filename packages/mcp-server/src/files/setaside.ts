@@ -85,7 +85,11 @@ export function listSafetyRefusals(bucket: R2Bucket | undefined, opts: { limit: 
   return listLog<SafetyRecord>(bucket, "safety-log", opts);
 }
 
-export function listIssues(bucket: R2Bucket | undefined, opts: { limit: number; since?: string; category?: string }): Promise<IssueRecord[]> {
+export function listIssues(
+  bucket: R2Bucket | undefined,
+  opts: { limit: number; since?: string; category?: string; source?: "mcp" | "webdav" },
+): Promise<IssueRecord[]> {
+  if (opts.source === "webdav") return listLog<IssueRecord>(bucket, "webdav-log", opts);
   return listLog<IssueRecord>(bucket, "issue-log", opts, (r) => !opts.category || r.category === opts.category);
 }
 

@@ -58,6 +58,8 @@ R2 has no undo or recycle bin. A wrong delete in Zotero, or anyone holding your 
 
 ## Security notes
 
+- **Refusals are logged permanently.** Wrong usernames or passwords, malformed logins, blocked actions (changes outside `/zotero/`, unsafe paths), missing configuration and server errors are recorded under `webdav-log/` in the separate `zotero-unverified` bucket (never the files bucket), and in Workers Logs. The routine first request of every Zotero login (sent before credentials) is not recorded. Passwords are never logged. The MCP server's `list_logged_issues` tool with `source: "webdav"` shows them.
+
 - Anyone with the username and password can read and change your Zotero files. Use a long random password and keep it only in Zotero and your password manager.
 - To change the password: edit the `PASSWORD` secret in the Worker's **Settings → Variables and Secrets**, then update it in every Zotero app.
 - The server never needs to be reachable from anything except your Zotero apps.
