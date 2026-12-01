@@ -31,7 +31,7 @@ export interface IndexReport {
 async function shouldSkip(cache: KVNamespace, key: string): Promise<boolean> {
   const s = await cache.get<IndexStatus>(statusKey(key), "json");
   if (!s) return false;
-  if (s.state === "error") return s.attempts >= MAX_ATTEMPTS;
+  if (s.state === "error" || s.state === "stopped") return s.attempts >= MAX_ATTEMPTS;
   return true; // indexed, cached-only, no-text-layer, too-large, unavailable
 }
 
@@ -78,9 +78,9 @@ export async function runIndexing(env: Env, deps?: PipelineDeps): Promise<IndexR
       results.push({ key: att.key, state: ft.writeBack ?? ft.source });
     } catch (err) {
       const status = describeError(err);
-      if (status.state === "error") {
+      if (status.state === "error" || status.state === "stopped") {
         const prev = await withCache.cache.get<IndexStatus>(statusKey(att.key), "json");
-        status.attempts = (prev?.state === "error" ? prev.attempts : 0) + 1;
+        status.attempts = (prev && (prev.state === "error" || prev.state === "stopped") ? prev.attempts : 0) + 1;
       }
       if (status.state !== "no-text-layer") await setStatus(withCache.cache, att.key, status);
       results.push({ key: att.key, state: status.state });

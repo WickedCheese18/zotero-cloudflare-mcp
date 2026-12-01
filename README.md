@@ -52,12 +52,12 @@ Self-hosted remote MCP server for your Zotero library, running on your own Cloud
 | --- | --- | --- |
 | Cloudflare **Workers Paid** plan | Yes, for PDF text extraction and background indexing | US$5/month, includes far more requests and CPU time than one person uses |
 | Workers KV (2 namespaces) | Yes | Within the included allowance for personal use |
-| R2 (WebDAV file storage) | Optional | First 10 GB free, then about US$0.015 per GB-month |
+| R2 (WebDAV file storage, logs, set-aside uploads) | Used by the default setup; [optional](#free-plan-or-no-r2) | First 10 GB free, then about US$0.015 per GB-month. Needs R2 turned on in your Cloudflare account. |
 | Workers AI (fallback text extractor) | Optional, off by default | Pay per use |
 | Zotero Storage | Only if you use it for files | Free up to 300 MB, paid plans beyond |
 | GitHub account and OAuth App | Yes, for sign-in | Free |
 
-On the Workers **Free** plan (10 ms CPU per request) the metadata tools should work, but reading or indexing PDFs will fail, because extracting a typical paper takes 100–700 ms of CPU. Check Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) for current numbers.
+On the Workers **Free** plan (10 ms CPU per request) the metadata tools work, but the server can't read PDFs itself, because extracting a typical paper takes 100–700 ms of CPU. See [Free plan or no R2](#free-plan-or-no-r2). Check Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) for current numbers.
 
 ## How PDF text works
 
@@ -101,7 +101,8 @@ Files refused for safety reasons are **not kept**, but each refusal is recorded 
 You need:
 
 - A **Zotero account** with your library synced to zotero.org.
-- A **Cloudflare account** (free to create) on the **Workers Paid** plan ($5/month). Upgrade under *Workers & Pages → Plans* in the [Cloudflare dashboard](https://dash.cloudflare.com/).
+- A **Cloudflare account** (free to create). The **Workers Paid** plan ($5/month) is recommended: upgrade under *Workers & Pages → Plans* in the [Cloudflare dashboard](https://dash.cloudflare.com/). The Free plan works with limits; see [Free plan or no R2](#free-plan-or-no-r2).
+- **R2 turned on** in that Cloudflare account (*R2 Object Storage* in the dashboard; the first 10 GB are free). The default setup stores files and logs there. To skip R2, see [Free plan or no R2](#free-plan-or-no-r2).
 - A **GitHub account**: it holds your copy of this code, and you sign in with it.
 
 Everything below happens in a web browser, so a phone or tablet works too. You don't need to install anything. Cloudflare builds the server straight from GitHub and redeploys it whenever the repository changes.
@@ -133,7 +134,7 @@ On this repository's GitHub page, click **Fork → Create fork**. (If you are th
    | Branch | `main` |
    | Root directory | `packages/mcp-server` |
    | Build command | `cd ../.. && npm ci` |
-   | Deploy command | `npx wrangler deploy` (the default) |
+   | Deploy command | `npx wrangler deploy` (the default). On the Free plan or without R2, see [Free plan or no R2](#free-plan-or-no-r2). |
 
 3. Click **Save and Deploy** and wait for the build to finish (a few minutes). Cloudflare creates the two storage namespaces it needs automatically.
 4. Note your server's address, shown on the Worker's page: `https://zotero-mcp.<your-subdomain>.workers.dev`. Opening it should show a short "Zotero MCP server" page.
@@ -193,10 +194,37 @@ Add these as **Text** variables under your Worker's **Settings → Variables and
 
 Removing a name from `ALLOWED_GITHUB_USERS` locks that account out on its next request.
 
-These two are changed in the code instead. Edit `packages/mcp-server/wrangler.jsonc` on GitHub (open the file, click the pencil icon, then **Commit changes**), and Cloudflare redeploys automatically:
+- **PDFs in WebDAV on R2:** set up [packages/webdav](packages/webdav/README.md). The default config already reads the `zotero-webdav` bucket (binding `ZOTERO_FILES`); the server checks R2 first and falls back to Zotero Storage, so mixed setups work.
+- **Workers AI fallback extractor:** edit `packages/mcp-server/wrangler.jsonc` on GitHub (open the file, click the pencil icon, then **Commit changes**) and uncomment the `"ai"` line. Cloudflare redeploys automatically.
 
-- **PDFs in WebDAV on R2:** set up [packages/webdav](packages/webdav/README.md), then uncomment the `r2_buckets` line (binding `ZOTERO_FILES`). The server checks R2 first and falls back to Zotero Storage, so mixed setups work.
-- **Workers AI fallback extractor:** uncomment the `"ai"` line.
+## Free plan or no R2
+
+The default config (`wrangler.jsonc`) expects the Workers Paid plan and two R2 buckets. Two ready-made alternatives in `packages/mcp-server` need no editing. Pick one by changing the Worker's **deploy command**: your Worker → **Settings → Build → Build configuration → Deploy command**, then retry the latest build (or push any change).
+
+| Your setup | Deploy command |
+| --- | --- |
+| Paid plan, with R2 (default) | `npx wrangler deploy` |
+| Paid plan, no R2 | `npx wrangler deploy -c wrangler.no-r2.jsonc` |
+| Free plan, no R2 | `npx wrangler deploy -c wrangler.free.jsonc` |
+
+Keep the Worker's name `zotero-mcp` in all three cases; every config uses that name. Tests in the repository keep the alternatives in step with the default config.
+
+**Without R2** (both alternatives):
+
+- Files come from **Zotero Storage** only. The [WebDAV server](packages/webdav/README.md) needs R2, so it isn't available.
+- New PDFs and uploads go to Zotero Storage, which counts against your Zotero storage quota.
+- **No permanent logs.** Safety refusals and other problems still appear in **Workers Logs** (your Worker → Observability), which keeps them only for a few days. `list_safety_refusals` and `list_logged_issues` report that no log is configured.
+- Uploads that pass the safety checks but can't be matched to their item are refused instead of being kept for review.
+
+**On the Free plan** (`wrangler.free.jsonc`), additionally:
+
+- **The server can't read PDFs itself.** Cloudflare allows 10 ms of CPU per request on the Free plan, and extracting text from a PDF needs far more. `get_item_fulltext` still returns text that Zotero has already indexed. Zotero desktop indexes PDFs on its own, and Zotero then syncs that text to zotero.org.
+- When `get_item_fulltext` has to read a PDF itself, Cloudflare stops the request, and Claude sees a generic error. Asking again explains what happened and why, and the next request after that tries again.
+- There is no hourly indexing job, because every run would be stopped the same way.
+- For the same reason, the PDF checks in `attach_pdf_from_url`, `attach_open_access_pdf` and the upload links may be stopped too.
+- Searching, reading items, notes, collections and tags, and the other write tools (saving items, importing by DOI, notes, tags) work normally.
+
+Moving to the Paid plan later: switch the deploy command back to `npx wrangler deploy` (with R2) or `npx wrangler deploy -c wrangler.no-r2.jsonc` (without R2), then redeploy.
 
 ## Security
 
@@ -240,7 +268,8 @@ Design notes:
 | "GitHub sign-in failed" | Check the GitHub secrets and that the OAuth App's callback URL ends in `/callback`. |
 | Tools say "Forbidden: the Zotero API key lacks permission" | Recreate the key with the permissions in step 2 and update the `ZOTERO_API_KEY` secret. |
 | "File not found in Zotero Storage" | The file hasn't synced from Zotero desktop yet, it's a linked file, or it lives in WebDAV and `ZOTERO_FILES` isn't configured. |
-| PDF tools time out or fail on the Free plan | Upgrade to Workers Paid. |
+| PDF tools fail, or say Cloudflare stopped the previous attempt to read the PDF | The Worker ran out of CPU time, which always happens on the Free plan (see [Free plan or no R2](#free-plan-or-no-r2)). On the Paid plan, check that the deploy command isn't using `wrangler.free.jsonc`; a very large PDF can also hit the limit. |
+| The build fails with an R2 or bucket error | R2 isn't turned on in your Cloudflare account. Turn it on, or use a [config without R2](#free-plan-or-no-r2). |
 
 Live logs: your Worker → **Observability** (or **Logs**) in the Cloudflare dashboard, or `npx wrangler tail` from a clone.
 
