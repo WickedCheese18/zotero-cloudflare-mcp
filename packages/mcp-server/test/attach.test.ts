@@ -1,4 +1,4 @@
-import { unzipSync } from "fflate";
+import { unzipSync, zlibSync } from "fflate";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getDocumentProxy } from "unpdf";
@@ -226,5 +226,32 @@ describe("attach_pdf_from_url", () => {
     const { deps } = setup(paper);
     const zot = fakeZotero({ "GET /items/AAAA1111": item("AAAA1111", { itemType: "note" }) }).zot;
     await expect(attachPdfFromUrl({ ...deps, zot }, args())).rejects.toThrow(/regular item/);
+  });
+});
+
+describe("safety scan: indirect stream lengths (regression)", () => {
+  const objStmPdf = (body: string, lengthEntry: (n: number) => string) => {
+    // Pad with varied, poorly compressible filler so the stream is far longer than 123 bytes, like real ones.
+    let filler = "";
+    for (let i = 0; i < 400; i++) filler += ` /K${(i * 7919) % 104729} ${(i * 104723) % 7919}`;
+    const data = zlibSync(new TextEncoder().encode(`${body} 4 0 << ${filler} >>`));
+    const head = new TextEncoder().encode(
+      `%PDF-1.5\n1 0 obj\n<< /Type /ObjStm /N 1 /First 4 ${lengthEntry(data.length)} /Filter /FlateDecode >>\nstream\n`,
+    );
+    const tail = new TextEncoder().encode(`\nendstream\nendobj\n2 0 obj\n${data.length}\nendobj\n%%EOF\n`);
+    const out = new Uint8Array(head.length + data.length + tail.length);
+    out.set(head);
+    out.set(data, head.length);
+    out.set(tail, head.length + data.length);
+    return out;
+  };
+
+  it("reads object streams whose /Length is a reference ('/Length 1234 0 R')", () => {
+    expect(rawScan(objStmPdf("3 0 << /Type /Page >>", () => "/Length 1234 0 R"))).toEqual([]);
+    expect(rawScan(objStmPdf("3 0 << /Type /Page >>", (n) => `/Length ${n}`))).toEqual([]);
+  });
+
+  it("still finds JavaScript inside such a stream", () => {
+    expect(rawScan(objStmPdf("3 0 << /S /JavaScript /JS (x) >>", () => "/Length 1234 0 R")).map((r) => r.feature)).toContain("javascript");
   });
 });
