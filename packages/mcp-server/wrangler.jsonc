@@ -1,5 +1,6 @@
-// Cloudflare Worker config for the Zotero MCP server.
-// Setup steps: see the README in the repository root.
+// Cloudflare Worker config for the Zotero MCP server (Workers Paid plan, with R2).
+// Setup steps: see the README in the repository root. On the Free plan or without R2, use
+// wrangler.free.jsonc or wrangler.no-r2.jsonc instead (README: "Free plan or no R2").
 //
 // Your personal settings (ZOTERO_LIBRARY_ID, ALLOWED_GITHUB_USERS, ENABLE_WRITES, ...) are NOT
 // in this file. Set them in the Cloudflare dashboard: your Worker > Settings > Variables and Secrets.
@@ -24,7 +25,7 @@
   ],
 
   // PDFs in the WebDAV bucket (packages/webdav): read first, falling back to Zotero Storage;
-  // attach_pdf_from_url stores new PDFs here. Comment out if you use Zotero Storage only.
+  // attach_pdf_from_url stores new PDFs here. Without R2, use wrangler.no-r2.jsonc instead.
   "r2_buckets": [
     { "binding": "ZOTERO_FILES", "bucket_name": "zotero-webdav" },
     // Separate bucket, never mixed with Zotero's: uploads that passed the safety checks but

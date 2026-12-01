@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runIndexing } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { FileTooLargeError, readCapped } from "../src/pdf/files.js";
-import { getFullText, NoTextLayerError, parsePageRange, PAGE_BREAK, sliceText, statusKey, type PipelineDeps } from "../src/pdf/fulltext.js";
+import { ExtractionStoppedError, extractingKey, getFullText, NoTextLayerError, parsePageRange, PAGE_BREAK, sliceText, statusKey, type PipelineDeps } from "../src/pdf/fulltext.js";
 import { getItemFulltext } from "../src/tools/fulltext.js";
 import type { ItemData } from "../src/zotero/types.js";
 import { fakeZotero, item, memoryKV } from "./helpers.js";
@@ -100,6 +100,31 @@ describe("getFullText", () => {
     expect(JSON.parse(cache.store.get(statusKey("PDF00001"))!).state).toBe("no-text-layer");
   });
 
+  it("explains an attempt that Cloudflare stopped (CPU or memory limit), then tries again", async () => {
+    const { routes, puts } = storageRoutes(twoPages);
+    const { zot } = fakeZotero(routes);
+    const cache = memoryKV();
+    // A killed request never reaches its cleanup, so its marker is still there.
+    await cache.put(extractingKey("PDF00001"), JSON.stringify({ at: "2026-12-01T00:00:00.000Z" }));
+    const err = await getFullText({ zot, cache, maxBytes: 1e6 }, att()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ExtractionStoppedError);
+    expect((err as Error).message).toMatch(/CPU.*Free plan allows 10 ms.*Paid plan/s);
+    expect(puts).toHaveLength(0);
+    expect(cache.store.has(extractingKey("PDF00001"))).toBe(false);
+    // The next request tries again and succeeds.
+    const ft = await getFullText({ zot, cache, maxBytes: 1e6 }, att());
+    expect(ft.source).toBe("extracted");
+    expect(cache.store.has(extractingKey("PDF00001"))).toBe(false);
+  });
+
+  it("clears the marker when extraction fails normally", async () => {
+    const { routes } = storageRoutes(blank);
+    const { zot } = fakeZotero(routes);
+    const cache = memoryKV();
+    await expect(getFullText({ zot, cache, maxBytes: 1e6 }, att())).rejects.toBeInstanceOf(NoTextLayerError);
+    expect(cache.store.has(extractingKey("PDF00001"))).toBe(false);
+  });
+
   it("refuses linked files with a clear message", async () => {
     const { zot } = fakeZotero({});
     await expect(getFullText({ zot, maxBytes: 1e6 }, att("PDF00001", { linkMode: "linked_file" }))).rejects.toThrow(/linked file/);
@@ -189,6 +214,19 @@ describe("cron indexing", () => {
     expect(processed).toEqual(["PDF00003", "PDF00004", "PDF00005"]);
     expect(report.results.every((r) => r.state === "unavailable")).toBe(true);
     expect(JSON.parse(cache.store.get(statusKey("PDF00004"))!).state).toBe("unavailable");
+  });
+
+  it("records PDFs whose reading Cloudflare stopped, and gives up after three tries", async () => {
+    const atts = [item("PDF00001", { itemType: "attachment", contentType: "application/pdf", linkMode: "imported_file", md5: "m" })];
+    const { zot } = fakeZotero({ "GET /fulltext": {}, "GET /items": atts, "GET /items/PDF00001/fulltext": () => new Response("", { status: 404 }) });
+    const cache = memoryKV();
+    for (let run = 1; run <= 3; run++) {
+      await cache.put(extractingKey("PDF00001"), JSON.stringify({ at: "x" }));
+      const report = await runIndexing({} as Env, { zot, cache, maxBytes: 1e6 });
+      expect(report.results).toEqual([{ key: "PDF00001", state: "stopped" }]);
+      expect(JSON.parse(cache.store.get(statusKey("PDF00001"))!)).toMatchObject({ state: "stopped", attempts: run });
+    }
+    expect((await runIndexing({} as Env, { zot, cache, maxBytes: 1e6 })).candidates).toBe(0);
   });
 
   it("does nothing without the CACHE binding", async () => {

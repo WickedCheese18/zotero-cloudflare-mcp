@@ -1,0 +1,23 @@
+// Alternative config: Workers Free plan, without R2 (files in Zotero Storage only).
+// Use it by setting the Worker's deploy command to:  npx wrangler deploy -c wrangler.free.jsonc
+// Same as wrangler.jsonc minus the R2 buckets, the CPU limit setting (a Paid-plan setting) and
+// the hourly indexing job (reading PDFs needs more CPU than the Free plan allows). A test keeps
+// the files in step; see the "Free plan or no R2" section of the README for what changes.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Must match the Worker's name in the Cloudflare dashboard.
+  "name": "zotero-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "keep_vars": true,
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV" },
+    { "binding": "CACHE" }
+  ],
+
+  "observability": { "enabled": true }
+}

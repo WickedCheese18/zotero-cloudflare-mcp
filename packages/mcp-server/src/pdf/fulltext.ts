@@ -36,7 +36,7 @@ export interface FullText {
 export type IndexStatus =
   | { state: "indexed" | "cached-only"; at: string }
   | { state: "no-text-layer" | "too-large" | "unavailable"; at: string; detail?: string }
-  | { state: "error"; at: string; detail?: string; attempts: number };
+  | { state: "error" | "stopped"; at: string; detail?: string; attempts: number };
 
 interface CachedText {
   v: 1;
@@ -48,10 +48,28 @@ interface CachedText {
 
 const cacheKey = (k: string) => `ft:v1:${k}`;
 export const statusKey = (k: string) => `status:v1:${k}`;
+/** Set while a PDF is being downloaded and read; removed when that finishes or fails normally. */
+export const extractingKey = (k: string) => `extracting:v1:${k}`;
 
 export class NoTextLayerError extends Error {
   constructor() {
     super("This PDF has no text layer (it looks like a scan). OCR is not supported in this version.");
+  }
+}
+
+/**
+ * Cloudflare ends a Worker that runs out of CPU time (or memory) on the spot, so the request
+ * cannot report it. The next request finds the "extracting" marker left behind and says why.
+ */
+export class ExtractionStoppedError extends Error {
+  constructor(startedAt?: string) {
+    super(
+      `Cloudflare stopped the previous attempt to read this PDF${startedAt ? ` (started ${startedAt})` : ""} before it finished. ` +
+        "The usual cause is the CPU-time limit: the Workers Free plan allows 10 ms of CPU per request, and reading a PDF needs " +
+        "much more, so extracting PDF text needs the Workers Paid plan (see 'Free plan or no R2' in the README). On the Paid plan, a very " +
+        "large or complex PDF can also run out of CPU time or memory. Text that Zotero has already indexed (for example by " +
+        "Zotero desktop) still works. Asking again will try once more.",
+    );
   }
 }
 
@@ -152,8 +170,10 @@ export async function getFullText(deps: PipelineDeps, att: ItemData, opts: { pre
     throw new FileUnavailableError(`No indexed full text for this ${att.contentType ?? "attachment"}, and only PDFs can be extracted`);
   }
 
-  const file = await fetchAttachmentFile(deps.zot, deps.files, att, deps.maxBytes);
-  const ex = await extractPdf(file.bytes, deps.ai);
+  const { file, ex } = await withExtractingMarker(deps.cache, att.key, async () => {
+    const file = await fetchAttachmentFile(deps.zot, deps.files, att, deps.maxBytes);
+    return { file, ex: await extractPdf(file.bytes, deps.ai) };
+  });
   if (ex.noTextLayer) {
     await setStatus(deps.cache, att.key, { state: "no-text-layer", at: new Date().toISOString() });
     throw new NoTextLayerError();
@@ -179,8 +199,31 @@ export async function getFullText(deps: PipelineDeps, att: ItemData, opts: { pre
   };
 }
 
+/**
+ * Run the download and extraction with a marker in KV. If a marker from an earlier attempt is
+ * still there, that attempt was killed by Cloudflare (it never reached the cleanup): report it
+ * once, clear the marker, and let the next request try again.
+ */
+async function withExtractingMarker<T>(cache: KVNamespace | undefined, key: string, run: () => Promise<T>): Promise<T> {
+  if (!cache) return run();
+  const mark = extractingKey(key);
+  const left = await cache.get<{ at?: string }>(mark, "json");
+  if (left) {
+    await cache.delete(mark);
+    throw new ExtractionStoppedError(left.at);
+  }
+  // Expires on its own after a day, so a stale marker can't block forever.
+  await cache.put(mark, JSON.stringify({ at: new Date().toISOString() }), { expirationTtl: 60 * 60 * 24 });
+  try {
+    return await run();
+  } finally {
+    await cache.delete(mark);
+  }
+}
+
 export function describeError(err: unknown): IndexStatus {
   const at = new Date().toISOString();
+  if (err instanceof ExtractionStoppedError) return { state: "stopped", at, detail: err.message, attempts: 1 };
   if (err instanceof NoTextLayerError) return { state: "no-text-layer", at };
   if (err instanceof FileTooLargeError) return { state: "too-large", at, detail: err.message };
   if (err instanceof FileUnavailableError) return { state: "unavailable", at, detail: err.message };
