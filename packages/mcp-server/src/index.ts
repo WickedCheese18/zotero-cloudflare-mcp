@@ -7,7 +7,7 @@ import { logIssue } from "./files/setaside.js";
 import { isAllowed, type Env, type Props } from "./env.js";
 import { createServer, makeClient } from "./server.js";
 import { setRequestOrigin } from "./request-context.js";
-import { handleUpload } from "./tools/upload.js";
+import { handleManifest, handleUpload } from "./tools/upload.js";
 
 const mcpHandler = createMcpHandler(() => createServer(workerEnv as unknown as Env), { route: "/mcp" });
 
@@ -61,6 +61,9 @@ export default {
     // Upload links carry their own single-use token; they are not OAuth-protected API calls.
     if (url.pathname.startsWith("/upload/")) {
       return handleUpload(request, { zot: makeClient(env), env });
+    }
+    if (url.pathname.startsWith("/upload-manifest/")) {
+      return handleManifest(request, { zot: makeClient(env), env });
     }
     setRequestOrigin(url.origin);
     let p: OAuthProvider<Env>;

@@ -7,7 +7,7 @@ import { detectKind, inspect, Refused, sanitizeHtml } from "../src/files/inspect
 import { itemIds, jatsSupplementNames, verifyFulltext, verifySupplement } from "../src/files/verify.js";
 import { crc32, listZip, readEntry, storedZipParts, concat } from "../src/files/zip.js";
 import { findCandidates, pmcDatasetPdf } from "../src/tools/openaccess.js";
-import { createUploadLinks, handleUpload } from "../src/tools/upload.js";
+import { createManifestLink, createUploadLinks, handleManifest, handleUpload, MANIFEST_MAX_FILES, parseCsv } from "../src/tools/upload.js";
 import type { ItemData } from "../src/zotero/types.js";
 import { fakeZotero, item, memoryKV, type Call } from "./helpers.js";
 
@@ -25,6 +25,8 @@ const ITEM = {
   extra: "PMID: 31234567\nPMCID: PMC7654321",
 } as ItemData;
 const ids = itemIds(ITEM);
+/** GET /items?itemKey=A,B: the batched parent lookup; only ITEM0001 exists. */
+const itemsByKey = (c: Call) => Response.json((c.url.searchParams.get("itemKey") ?? "").split(",").filter((k) => k === "ITEM0001").map((k) => item(k, ITEM)));
 
 const jats = (doi: string, supp = "") =>
   enc(`<?xml version="1.0"?><article><front><article-meta><article-id pub-id-type="doi">${doi}</article-id><title-group><article-title>Neural Retrieval for Citation Graphs</article-title></title-group></article-meta></front><body><p>Text.</p>${supp}</body><back><ref-list><ref><pub-id pub-id-type="doi">10.9999/other</pub-id></ref></ref-list></back></article>`);
@@ -137,6 +139,7 @@ describe("upload links end to end", () => {
     const children: unknown[] = [];
     const { zot } = fakeZotero({
       "GET /items/ITEM0001": item("ITEM0001", ITEM),
+      "GET /items": itemsByKey,
       "GET /items/ITEM0001/children": () => Response.json(children),
       "POST /items": (c: Call) => {
         const att = JSON.parse(c.body!)[0];
@@ -157,7 +160,7 @@ describe("upload links end to end", () => {
       const res = await handleUpload(new Request(url, { method: "PUT", body: bytes }), { zot, env, fetch: noRecord });
       return { status: res.status, body: (await res.json()) as Record<string, unknown> };
     };
-    return { r2, quarantine, link, send };
+    return { r2, quarantine, link, send, zot, env, noRecord };
   }
 
   it("attaches a verified full text, then refuses a reused link and dedupes a re-upload", async () => {
@@ -352,7 +355,7 @@ describe("persistent logging of every problem (owner: 'any error or issue should
       head: async () => null,
     } as unknown as R2Bucket;
     const children: unknown[] = [];
-    const { zot } = fakeZotero({ "GET /items/ITEM0001": item("ITEM0001", ITEM), "GET /items/ITEM0001/children": () => Response.json(children) });
+    const { zot } = fakeZotero({ "GET /items/ITEM0001": item("ITEM0001", ITEM), "GET /items": itemsByKey, "GET /items/ITEM0001/children": () => Response.json(children) });
     const env = { CACHE: kv, ZOTERO_FILES: undefined, UNVERIFIED_FILES: quarantine, MAX_UPLOAD_MB: "60" };
     const noRecord = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
     const send = async (bytes: Uint8Array, filename: string) => {
@@ -370,5 +373,88 @@ describe("persistent logging of every problem (owner: 'any error or issue should
     expect(issues.find((i) => i.category === "upload-refused")).toMatchObject({ filename: "notes.txt", requestedBy: "owner", reason: expect.stringMatching(/not accepted/) });
     expect(issues.find((i) => i.category === "upload-set-aside").details.checks.length).toBeGreaterThan(0);
     expect(safety).toHaveLength(1); // the macro file, and not duplicated in issue-log
+  });
+});
+
+describe("upload manifests (bulk links without per-file typing)", () => {
+  function setup() {
+    const kv = memoryKV();
+    const log = new Map<string, string>();
+    const quarantine = { put: async (k: string, v: unknown) => void log.set(k, String(v)), head: async () => null } as unknown as R2Bucket;
+    const { zot, calls } = fakeZotero({ "GET /items": itemsByKey });
+    const env = { CACHE: kv, ZOTERO_FILES: undefined, UNVERIFIED_FILES: quarantine, MAX_UPLOAD_MB: "60" };
+    const issues = () => [...log.entries()].filter(([k]) => k.startsWith("issue-log/")).map(([, v]) => JSON.parse(v));
+    const put = (url: string, body: string) => handleManifest(new Request(url, { method: "PUT", body }), { zot, env });
+    return { kv, env, zot, calls, issues, put };
+  }
+  const hash = "a".repeat(64);
+
+  it("turns a CSV manifest into upload links, one per row, with row problems reported and logged", async () => {
+    const w = setup();
+    const m = await createManifestLink(w.env, { origin: "https://mcp.example", requestedBy: "owner" });
+    expect(m.url).toMatch(/^https:\/\/mcp\.example\/upload-manifest\/[\w-]{43}$/);
+    const csv = [
+      "key,filename,size,sha256,kind",
+      `ITEM0001,"Smith, 2020.pdf",1000,${hash},fulltext`,
+      `ITEM0001,table1.csv,20,${hash},supplement`,
+      `NOPE0000,x.pdf,10,${hash},fulltext`, // no such item
+      `ITEM0001,big.pdf,999999999,${hash},fulltext`, // over the size limit
+      `ITEM0001,bad.pdf,10,not-a-hash,fulltext`, // invalid row
+    ].join("\r\n");
+    const res = await w.put(m.url, csv);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { summary: Record<string, number>; links: Record<string, unknown>[] };
+    expect(body.summary).toEqual({ rows: 5, links: 2, problems: 3 });
+    expect(body.links[0]).toMatchObject({ key: "ITEM0001", filename: "Smith, 2020.pdf", kind: "fulltext", url: expect.stringMatching(/^https:\/\/mcp\.example\/upload\//) });
+    expect(body.links.filter((l) => l.error).map((l) => l.error)).toEqual([expect.stringMatching(/No such item/), expect.stringMatching(/limit/), expect.stringMatching(/sha256/)]);
+    // One batched parent lookup, not one request per row.
+    expect(w.calls.filter((c) => c.url.pathname.endsWith("/items"))).toHaveLength(1);
+    // Every problem is in the permanent issue log, attributed to the signed-in user.
+    const logged = w.issues();
+    expect(logged).toHaveLength(3);
+    expect(logged.every((i) => i.category === "upload-link" && i.tool === "upload manifest" && i.requestedBy === "owner")).toBe(true);
+    // Single use.
+    const again = await w.put(m.url, csv);
+    expect(again.status).toBe(404);
+  });
+
+  it("issues links that work with the normal upload endpoint and its checks", async () => {
+    const w = setup();
+    const bytes = enc("just text");
+    const m = await createManifestLink(w.env, { origin: "https://x" });
+    const res = await w.put(m.url, JSON.stringify({ files: [{ key: "ITEM0001", filename: "notes.txt", size: bytes.length, sha256: sha(bytes), kind: "supplement" }] }));
+    const url = ((await res.json()) as { links: { url: string }[] }).links[0]!.url;
+    const up = await handleUpload(new Request(url, { method: "PUT", body: bytes }), { zot: w.zot, env: w.env });
+    expect(up.status).toBe(422);
+    expect(await up.json()).toMatchObject({ status: "refused", reason: expect.stringMatching(/not accepted/) });
+  });
+
+  it("refuses unreadable manifests without using up the address, and logs them", async () => {
+    const w = setup();
+    const m = await createManifestLink(w.env, { origin: "https://x", requestedBy: "owner" });
+    for (const [body, reason] of [
+      ["", /empty/],
+      ["{not json", /could not be parsed/],
+      ["key,filename,size\nITEM0001,a.pdf,1", /missing: sha256, kind/],
+      [JSON.stringify(Array.from({ length: MANIFEST_MAX_FILES + 1 }, () => ({}))), /limit is 500/],
+    ] as const) {
+      const res = await w.put(m.url, body);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { reason: string }).reason).toMatch(reason);
+    }
+    expect(w.issues()).toHaveLength(4);
+    const ok = await w.put(m.url, `key,filename,size,sha256,kind\nITEM0001,a.pdf,1,${hash},fulltext`);
+    expect(ok.status).toBe(200);
+  });
+
+  it("refuses unknown or expired manifest addresses and logs them", async () => {
+    const w = setup();
+    const res = await w.put("https://x/upload-manifest/bogus", "key");
+    expect(res.status).toBe(404);
+    expect(w.issues()[0]).toMatchObject({ category: "upload-link", tool: "upload manifest" });
+  });
+
+  it("parses quoted CSV fields", () => {
+    expect(parseCsv('a,"b, c","d ""q"""\n\n1,2,3\n')).toEqual([["a", "b, c", 'd "q"'], ["1", "2", "3"]]);
   });
 });
