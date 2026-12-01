@@ -211,17 +211,34 @@ export function resetZoteroFolderCache(): void {
 	zoteroFolderKnown = false;
 }
 
-export function logRefusal(request: Request, status: number, info: Record<string, unknown>): void {
-	const url = new URL(request.url);
-	console.log(
-		JSON.stringify({
-			event: 'webdav_refused',
-			status,
-			method: request.method,
-			path: url.pathname,
-			client: (request.headers.get('User-Agent') ?? '').slice(0, 60),
-			...info,
-		}),
-	);
+/** The wrapper's bindings beyond upstream's: the separate log bucket (zotero-unverified). */
+export interface WrapperEnv extends Env {
+	LOG_BUCKET?: R2Bucket;
 }
 
+/**
+ * Record a refused or failed request: always in Workers Logs, and permanently in the separate
+ * log bucket (webdav-log/<day>/<time>-<id>.json), except the routine first request of a login
+ * challenge (no credentials sent yet), which every Zotero connection makes.
+ * Returns the promise of the permanent write, for ctx.waitUntil.
+ */
+export function logRefusal(request: Request, status: number, info: Record<string, unknown>, bucket?: R2Bucket): Promise<void> {
+	const url = new URL(request.url);
+	const at = new Date().toISOString();
+	const record = {
+		at,
+		source: 'webdav',
+		status,
+		method: request.method,
+		path: url.pathname,
+		client: (request.headers.get('User-Agent') ?? '').slice(0, 60),
+		...info,
+	};
+	console.log(JSON.stringify({ event: 'webdav_refused', ...record }));
+	if (!bucket || info.reason === 'no-authorization-header') return Promise.resolve();
+	const key = `webdav-log/${at.slice(0, 10)}/${at.slice(11, 23).replace(/[:.]/g, '')}-${crypto.randomUUID().slice(0, 8)}.json`;
+	return bucket
+		.put(key, JSON.stringify(record, null, 2), { httpMetadata: { contentType: 'application/json' } })
+		.then(() => undefined)
+		.catch((err) => console.error('webdav log write failed:', err instanceof Error ? err.message : 'unknown'));
+}

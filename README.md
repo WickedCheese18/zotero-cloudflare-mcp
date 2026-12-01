@@ -94,7 +94,7 @@ For full texts and supplements you already have (for example in a repository), `
 
 Files refused for safety reasons are **not kept**, but each refusal is recorded permanently (date, item, filename, size, SHA-256, reason, who asked) in the separate `zotero-unverified` bucket under `safety-log/`; `list_safety_refusals` shows them. Files that are safe but **can't be verified** are not attached; they're kept for your review in the same separate bucket as `<item key>/<filename>`, with a `.json` note listing the checks. That bucket is never mixed with Zotero's.
 
-**Everything else is logged too.** Every other error or problem gets a permanent record under `issue-log/` in the same separate bucket, readable with `list_logged_issues`. That covers uploads refused as unaccepted, damaged or mismatched, set-aside files, invalid links, failed downloads and open-access lookups (with every attempt), DOIs that couldn't be imported, indexing failures and any tool error. Records are also written to the Worker's logs.
+**Everything else is logged too.** Every other error or problem gets a permanent record under `issue-log/` in the same separate bucket, readable with `list_logged_issues`. The WebDAV server logs its refused logins, blocked actions and errors the same way under `webdav-log/` (`list_logged_issues` with `source: "webdav"`). That covers uploads refused as unaccepted, damaged or mismatched, set-aside files, invalid links, failed downloads and open-access lookups (with every attempt), DOIs that couldn't be imported, indexing failures and any tool error. Records are also written to the Worker's logs.
 
 ## Before you start
 

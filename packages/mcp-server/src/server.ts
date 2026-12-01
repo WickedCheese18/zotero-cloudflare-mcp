@@ -157,13 +157,17 @@ export function createServer(env: Env): McpServer {
   );
   tool(
     "list_logged_issues",
-    "List every other recorded error or problem, newest first, from the permanent issue log: refused or set-aside uploads, failed links, open-access lookups with no usable PDF, DOIs that could not be imported, indexing failures and tool errors. Returns when, the category, the item/file/link and the reason.",
+    "List every other recorded error or problem, newest first, from the permanent issue log (source=webdav for the WebDAV server's refused logins, blocked actions and errors): refused or set-aside uploads, failed links, open-access lookups with no usable PDF, DOIs that could not be imported, indexing failures and tool errors. Returns when, the category, the item/file/link and the reason.",
     z.object({
       limit: z.number().int().min(1).max(200).default(50),
       since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Only issues on or after this date (YYYY-MM-DD)"),
       category: z
         .enum(["upload-refused", "upload-set-aside", "upload-error", "upload-link", "tool-error", "import-problem", "open-access-not-found", "indexing-failed"])
         .optional(),
+      source: z
+        .enum(["mcp", "webdav"])
+        .default("mcp")
+        .describe("mcp = this server's issues; webdav = the WebDAV server's refused logins, blocked actions and errors"),
     }),
     READ_ONLY,
     async (a) => json({ issues: await listIssues(env.UNVERIFIED_FILES, a) }),

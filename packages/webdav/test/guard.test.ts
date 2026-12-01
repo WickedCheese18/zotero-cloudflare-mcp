@@ -201,3 +201,34 @@ describe('zotero folder', () => {
 		expect(puts).toEqual([]);
 	});
 });
+
+describe('permanent WebDAV log (webdav-log/ in the separate bucket)', () => {
+	function logCtx() {
+		const pending: Promise<unknown>[] = [];
+		const written = new Map<string, string>();
+		const bucket = { put: async (k: string, v: string) => void written.set(k, v) } as unknown as R2Bucket;
+		const c = { waitUntil: (p: Promise<unknown>) => void pending.push(p) } as unknown as ExecutionContext;
+		return { c, bucket, written, settle: () => Promise.all(pending) };
+	}
+
+	it('records wrong passwords and blocked actions, not the routine first request', async () => {
+		const { c, bucket, written, settle } = logCtx();
+		const e = env({ LOG_BUCKET: bucket });
+		await worker.fetch(req('PROPFIND', '/zotero/', { Depth: '1' }), e, c); // no credentials yet: routine
+		await worker.fetch(req('PROPFIND', '/zotero/', { Depth: '1', ...auth('zotero', 'wrong-password') }), e, c);
+		await worker.fetch(req('DELETE', '/', auth()), e, c);
+		await settle();
+		const recs = [...written.entries()].map(([k, v]) => ({ k, ...JSON.parse(v) }));
+		expect(recs.map((r) => r.reason).sort()).toEqual(['password-mismatch', 'path-rule']);
+		expect(recs.every((r) => r.k.startsWith('webdav-log/') && r.source === 'webdav')).toBe(true);
+		expect(JSON.stringify(recs)).not.toContain(PASSWORD);
+		expect(JSON.stringify(recs)).not.toContain('wrong-password');
+	});
+
+	it('records a missing configuration', async () => {
+		const { c, bucket, written, settle } = logCtx();
+		await worker.fetch(req('GET', '/zotero/x'), env({ PASSWORD: undefined, LOG_BUCKET: bucket }), c);
+		await settle();
+		expect(JSON.parse([...written.values()][0]!)).toMatchObject({ status: 503, reason: 'not-configured' });
+	});
+});

@@ -10,7 +10,12 @@
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   // Create the bucket first: npx wrangler r2 bucket create zotero-webdav
-  "r2_buckets": [{ "binding": "bucket", "bucket_name": "zotero-webdav" }],
+  "r2_buckets": [
+    { "binding": "bucket", "bucket_name": "zotero-webdav" },
+    // Separate log bucket (shared with the MCP server, never Zotero's files): permanent records of
+    // refused logins, blocked actions and server errors under webdav-log/.
+    { "binding": "LOG_BUCKET", "bucket_name": "zotero-unverified" }
+  ],
   // Secrets (set BEFORE the first deploy; the server refuses all requests without them):
   //   npx wrangler secret put USERNAME
   //   npx wrangler secret put PASSWORD   <- long random password, 16+ characters
