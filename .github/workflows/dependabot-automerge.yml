@@ -1,7 +1,7 @@
 # Turns on auto-merge for Dependabot's minor and patch updates. GitHub then merges the PR
-# (squash) once the required "checks" job passes. Major updates are left for a person or
-# the monthly maintenance session to review, since they can change behaviour that the
-# tests don't cover.
+# (squash) once the required "checks" job passes (a ruleset on main requires it). Major
+# updates, and minor updates of 0.x packages, are left for a person or the monthly
+# maintenance session to review, since they can change behaviour the tests don't cover.
 name: Dependabot auto-merge
 
 on: pull_request
@@ -19,7 +19,16 @@ jobs:
         uses: dependabot/fetch-metadata@v2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - if: steps.meta.outputs.update-type != 'version-update:semver-major'
+      # Auto-merge only if every update in the PR is a patch or minor update, and no minor
+      # update is of a 0.x package (for 0.x versions a minor bump may break things).
+      - id: safe
+        env:
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          risky=$(jq '[.[] | select(.updateType == "version-update:semver-major" or (.updateType == "version-update:semver-minor" and (.prevVersion | startswith("0."))))] | length' <<<"$DEPS")
+          echo "risky=$risky" >> "$GITHUB_OUTPUT"
+          if [ "$risky" != "0" ]; then echo "Not auto-merging: $risky update(s) need review"; fi
+      - if: steps.safe.outputs.risky == '0'
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
